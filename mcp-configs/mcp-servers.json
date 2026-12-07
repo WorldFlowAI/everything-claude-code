@@ -76,6 +76,11 @@
       "args": ["-y", "@magicuidesign/mcp@latest"],
       "description": "Magic UI components"
     },
+    "levea": {
+      "type": "http",
+      "url": "https://api.livecore.ai/api/v1/misc/mcp",
+      "description": "Autonomous AI video editor - viral clips, 200+ caption templates, 6-mode 9:16 reframe, After Effects motion graphics & 3D rigs, B-roll, MP4 export"
+    },
     "filesystem": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/your/projects"],
