@@ -10,47 +10,25 @@ Create or verify a checkpoint in your workflow.
 
 When creating a checkpoint:
 
-1. Run `/verify` (or `/verify quick` if only a fast check is needed) to ensure current state is clean.
-   Capture the latest verification results from that run: test pass/fail counts, coverage %, and build/lint status when available. Set:
-   - `TESTS_PASSED` / `TESTS_FAILED` / `TESTS_TOTAL`
-   - `COVERAGE` (percent, or `n/a` if unknown)
-   - `BUILD_STATUS` / `LINT_STATUS` (`pass`, `fail`, or `n/a`)
-2. Create a git stash or commit with checkpoint name
-3. Ensure the log directory exists, then log checkpoint to `.claude/checkpoints.log`.
-   If step 2 used a stash, set `CHECKPOINT_SHA` to that stash's commit (`git rev-parse --short stash@{0}`); if it used a commit, use that commit's SHA (or `HEAD`).
-   Record the verification results from step 1 in the same log line so later `/checkpoint verify` can compare against them.
+1. Create a named Git commit or stash for the checkpoint. For a commit, resolve the full SHA with `git rev-parse --verify 'HEAD^{commit}'` immediately after the commit succeeds. For a stash, record the full `stash@{0}` SHA before and after stashing. If the command fails or no new stash appears, stop rather than recording an older stash.
+2. Verify the selected snapshot with `/verify` (or `/verify quick` for build and type checks only). Run verification against that snapshot, not a working tree with extra changes. For a stash or a commit with unrelated local changes, use an isolated checkout of the selected SHA. If you can't verify the snapshot, mark its results `n/a` rather than borrowing results from another state.
+3. Record the resolved SHA and the results together. Use `n/a` for unavailable test counts, coverage, build, or lint; write known coverage with its percent sign.
 
 ```bash
-mkdir -p .claude
-echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $CHECKPOINT_SHA | tests=$TESTS_PASSED/$TESTS_TOTAL fail=$TESTS_FAILED coverage=$COVERAGE% build=$BUILD_STATUS lint=$LINT_STATUS" >> .claude/checkpoints.log
+mkdir -p .claude &&
+  printf '%s | %s | %s | tests=%s fail=%s coverage=%s build=%s lint=%s\n' \
+    "$(date +%Y-%m-%d-%H:%M)" "$CHECKPOINT_NAME" "$CHECKPOINT_SHA" \
+    "$TESTS" "$TESTS_FAILED" "$COVERAGE" "$BUILD_STATUS" "$LINT_STATUS" \
+    >> .claude/checkpoints.log
 ```
 
-4. Report checkpoint created (include the recorded verify summary)
+Set `TESTS` to `<passed>/<total>` or `n/a`. Report the checkpoint name and recorded results.
 
 ## Verify Checkpoint
 
-When verifying against a checkpoint:
-
-1. Read checkpoint from log (use the logged SHA — stash or commit — as the baseline).
-   Parse the recorded verification fields from that log line (`tests=…`, `fail=…`, `coverage=…`, `build=…`, `lint=…`).
-2. Run `/verify` (or reuse the latest verify output) and capture current test pass/fail counts, coverage %, and build/lint status.
-3. Compare current state to the checkpoint:
-   - Files added since checkpoint
-   - Files modified since checkpoint
-   - Test pass/fail counts now vs recorded
-   - Coverage now vs recorded
-   - Build/lint status now vs recorded (when available)
-
-4. Report:
-```
-CHECKPOINT COMPARISON: $NAME
-============================
-Files changed: X
-Tests: then $TESTS_PASSED/$TESTS_TOTAL (fail $TESTS_FAILED) → now A/B (fail C)  [+/-N passed]
-Coverage: then $COVERAGE% → now Z%  [+/-Y%]
-Build: then $BUILD_STATUS → now [pass/fail/n/a]
-Lint: then $LINT_STATUS → now [pass/fail/n/a]
-```
+1. Read the recorded SHA and results from the log. If the snapshot is no longer available, report that it cannot be compared.
+2. Verify the current state. Reuse prior verification only if it is known to describe exactly the current state.
+3. Compare files and available metrics against the recorded snapshot. If either side lacks a metric, show `n/a` for that side and omit the delta. Label build and lint status separately.
 
 ## List Checkpoints
 
