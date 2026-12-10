@@ -10,37 +10,46 @@ Create or verify a checkpoint in your workflow.
 
 When creating a checkpoint:
 
-1. Run `/verify quick` to ensure current state is clean
+1. Run `/verify` (or `/verify quick` if only a fast check is needed) to ensure current state is clean.
+   Capture the latest verification results from that run: test pass/fail counts, coverage %, and build/lint status when available. Set:
+   - `TESTS_PASSED` / `TESTS_FAILED` / `TESTS_TOTAL`
+   - `COVERAGE` (percent, or `n/a` if unknown)
+   - `BUILD_STATUS` / `LINT_STATUS` (`pass`, `fail`, or `n/a`)
 2. Create a git stash or commit with checkpoint name
 3. Ensure the log directory exists, then log checkpoint to `.claude/checkpoints.log`.
    If step 2 used a stash, set `CHECKPOINT_SHA` to that stash's commit (`git rev-parse --short stash@{0}`); if it used a commit, use that commit's SHA (or `HEAD`).
+   Record the verification results from step 1 in the same log line so later `/checkpoint verify` can compare against them.
 
 ```bash
 mkdir -p .claude
-echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $CHECKPOINT_SHA" >> .claude/checkpoints.log
+echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $CHECKPOINT_SHA | tests=$TESTS_PASSED/$TESTS_TOTAL fail=$TESTS_FAILED coverage=$COVERAGE% build=$BUILD_STATUS lint=$LINT_STATUS" >> .claude/checkpoints.log
 ```
 
-4. Report checkpoint created
+4. Report checkpoint created (include the recorded verify summary)
 
 ## Verify Checkpoint
 
 When verifying against a checkpoint:
 
-1. Read checkpoint from log (use the logged SHA — stash or commit — as the baseline)
-2. Compare current state to that SHA:
+1. Read checkpoint from log (use the logged SHA — stash or commit — as the baseline).
+   Parse the recorded verification fields from that log line (`tests=…`, `fail=…`, `coverage=…`, `build=…`, `lint=…`).
+2. Run `/verify` (or reuse the latest verify output) and capture current test pass/fail counts, coverage %, and build/lint status.
+3. Compare current state to the checkpoint:
    - Files added since checkpoint
    - Files modified since checkpoint
-   - Test pass rate now vs then
-   - Coverage now vs then
+   - Test pass/fail counts now vs recorded
+   - Coverage now vs recorded
+   - Build/lint status now vs recorded (when available)
 
-3. Report:
+4. Report:
 ```
 CHECKPOINT COMPARISON: $NAME
 ============================
 Files changed: X
-Tests: +Y passed / -Z failed
-Coverage: +X% / -Y%
-Build: [PASS/FAIL]
+Tests: then $TESTS_PASSED/$TESTS_TOTAL (fail $TESTS_FAILED) → now A/B (fail C)  [+/-N passed]
+Coverage: then $COVERAGE% → now Z%  [+/-Y%]
+Build: then $BUILD_STATUS → now [pass/fail/n/a]
+Lint: then $LINT_STATUS → now [pass/fail/n/a]
 ```
 
 ## List Checkpoints
