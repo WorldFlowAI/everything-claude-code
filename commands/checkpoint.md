@@ -12,10 +12,12 @@ When creating a checkpoint:
 
 1. Run `/verify quick` to ensure current state is clean
 2. Create a git stash or commit with checkpoint name
-3. Log checkpoint to `.claude/checkpoints.log`:
+3. Ensure the log directory exists, then log checkpoint to `.claude/checkpoints.log`.
+   If step 2 used a stash, set `CHECKPOINT_SHA` to that stash's commit (`git rev-parse --short stash@{0}`); if it used a commit, use that commit's SHA (or `HEAD`).
 
 ```bash
-echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $(git rev-parse --short HEAD)" >> .claude/checkpoints.log
+mkdir -p .claude
+echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $CHECKPOINT_SHA" >> .claude/checkpoints.log
 ```
 
 4. Report checkpoint created
@@ -24,8 +26,8 @@ echo "$(date +%Y-%m-%d-%H:%M) | $CHECKPOINT_NAME | $(git rev-parse --short HEAD)
 
 When verifying against a checkpoint:
 
-1. Read checkpoint from log
-2. Compare current state to checkpoint:
+1. Read checkpoint from log (use the logged SHA — stash or commit — as the baseline)
+2. Compare current state to that SHA:
    - Files added since checkpoint
    - Files modified since checkpoint
    - Test pass rate now vs then
