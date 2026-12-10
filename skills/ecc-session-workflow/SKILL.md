@@ -7,15 +7,21 @@ description: Run a full feature session with this toolkit's commands and agents 
 
 Use this skill when starting or driving a non-trivial change with the everything-claude-code toolkit.
 
+## Agent coverage
+
+Slash commands (`/plan`, `/tdd`, `/verify`, `/code-review`, `/refactor-clean`, `/checkpoint`, `/learn`) and agents (`planner`, `tdd-guide`, …) are **Claude Code** features. The Codex install loads only `skills/` (see `.codex-plugin/plugin.json`); it does not register `commands/*.md` or `agents/*.md`.
+
+On Codex and other skill-only agents, run the same loop by following each step's skill (below) or by reading `commands/<name>.md` and asking the agent to execute those instructions.
+
 ## Default loop
 
-1. **Plan** — `/plan` (planner agent). Restate requirements, risks, and phases. Wait for explicit user confirmation before writing code.
-2. **TDD** — `/tdd` or the `tdd-workflow` skill / `tdd-guide` agent. Tests first; target 80%+ coverage (unit, integration, E2E as appropriate).
+1. **Plan** — Claude Code: `/plan` (planner agent). Codex / others: follow `commands/plan.md` (or ask the agent to plan). Restate requirements, risks, and phases. Wait for explicit user confirmation before writing code.
+2. **TDD** — Claude Code: `/tdd` or the `tdd-workflow` skill / `tdd-guide` agent. Codex / others: use the `tdd-workflow` skill (or `commands/tdd.md`). Tests first; target 80%+ coverage (unit, integration, E2E as appropriate).
 3. **Implement** — Stay inside the approved plan. Prefer immutability and small diffs (see `rules/coding-style.md`).
-4. **Verify** — `/verify` or the `verification-loop` skill: build → types → lint → tests → console.log audit → git status.
-5. **Review** — `/code-review` (and `/refactor-clean` if cleanup is needed). Use `security-review` when touching auth, input, secrets, payments, or new API surfaces.
-6. **Checkpoint** — `/checkpoint` to save verification state before context shifts or session end.
-7. **Learn** — `/learn` when you resolved a non-obvious error, workaround, or project pattern worth keeping.
+4. **Verify** — Claude Code: `/verify` or the `verification-loop` skill. Codex / others: use the `verification-loop` skill (or `commands/verify.md`): build → types → lint → tests → console.log audit → git status.
+5. **Review** — Claude Code: `/code-review` (and `/refactor-clean` if cleanup is needed). Codex / others: follow `commands/code-review.md` / `commands/refactor-clean.md`. Use the `security-review` skill when touching auth, input, secrets, payments, or new API surfaces.
+6. **Checkpoint** — Claude Code: `/checkpoint`. Codex / others: follow `commands/checkpoint.md` to save verification state before context shifts or session end.
+7. **Learn** — Claude Code: `/learn`. Codex / others: use the `continuous-learning` skill (or `commands/learn.md`) when you resolved a non-obvious error, workaround, or project pattern worth keeping.
 
 ## Agents to delegate
 
