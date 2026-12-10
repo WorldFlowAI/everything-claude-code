@@ -87,9 +87,19 @@ This repo is a **Claude Code plugin** - install it directly or copy components m
 
 ```
 everything-claude-code/
+|-- .agents/          # Agent-agnostic plugin marketplace (Codex and others)
+|   |-- plugins/
+|       |-- marketplace.json
+|
+|-- .codex-plugin/    # Codex plugin manifest (skills + listing metadata)
+|   |-- plugin.json
+|
 |-- .claude-plugin/   # Plugin and marketplace manifests
 |   |-- plugin.json         # Plugin metadata and component paths
 |   |-- marketplace.json    # Marketplace catalog for /plugin marketplace add
+|
+|-- assets/
+|   |-- logo.png            # Marketplace logo (WorldFlowAI GitHub avatar)
 |
 |-- agents/           # Specialized subagents for delegation
 |   |-- planner.md           # Feature implementation planning
@@ -112,6 +122,9 @@ everything-claude-code/
 |   |-- security-review/            # Security checklist
 |   |-- eval-harness/               # Verification loop evaluation (Longform Guide)
 |   |-- verification-loop/          # Continuous verification (Longform Guide)
+|   |-- ecc-session-workflow/       # plan → tdd → verify → review session loop
+|   |-- mcp-server-setup/           # Safe MCP enablement from mcp-configs/
+|   |-- package-manager-setup/      # setup-package-manager.js / /setup-pm
 |
 |-- commands/         # Slash commands for quick execution
 |   |-- tdd.md              # /tdd - Test-driven development
@@ -169,6 +182,37 @@ everything-claude-code/
 |
 |-- marketplace.json  # Self-hosted marketplace config (for /plugin marketplace add)
 ```
+
+---
+
+## Agent skills / plugin marketplace
+
+This repo ships an **agent-agnostic** skills marketplace so Codex and other clients can install the same skills Claude Code already uses.
+
+**Generic (`.agents`) marketplace** — preferred entry point for non-Claude agents:
+
+```bash
+# Marketplace manifest: .agents/plugins/marketplace.json
+# Plugin name: everything-claude-code (skills at ./skills/)
+```
+
+Point your agent’s plugin marketplace at `WorldFlowAI/everything-claude-code` (reads `.agents/plugins/marketplace.json`).
+
+**Claude Code:**
+
+```bash
+/plugin marketplace add WorldFlowAI/everything-claude-code
+/plugin install everything-claude-code@everything-claude-code
+```
+
+**Codex:**
+
+```bash
+codex plugin marketplace add WorldFlowAI/everything-claude-code
+codex plugin add everything-claude-code@everything-claude-code
+```
+
+Skills live under `skills/*/SKILL.md` (including session workflow, MCP setup, and package-manager setup). Listing metadata for Codex is in `.codex-plugin/plugin.json`.
 
 ---
 

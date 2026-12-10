@@ -1,0 +1,44 @@
+{
+  "name": "everything-claude-code",
+  "version": "1.0.0",
+  "description": "Battle-tested agent skills, commands, hooks, and workflows for productive AI-assisted development.",
+  "author": {
+    "name": "Affaan Mustafa",
+    "url": "https://x.com/affaanmustafa"
+  },
+  "homepage": "https://github.com/WorldFlowAI/everything-claude-code",
+  "repository": "https://github.com/WorldFlowAI/everything-claude-code",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "skills",
+    "hooks",
+    "commands",
+    "tdd",
+    "code-review",
+    "security",
+    "verification",
+    "mcp",
+    "best-practices"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Everything Claude Code",
+    "shortDescription": "Agent skills and workflows for TDD, review, verification, and MCP hygiene",
+    "longDescription": "Installable agent-skills marketplace package for this toolkit: session workflows (plan → TDD → verify → review), MCP context hygiene from mcp-configs/, package-manager setup via scripts/setup-package-manager.js, plus the existing coding, security, and verification skills. Works with Codex and other agents that read the generic .agents marketplace; Claude Code remains supported via .claude-plugin.",
+    "developerName": "Affaan Mustafa / WorldFlowAI",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/WorldFlowAI/everything-claude-code",
+    "logo": "./assets/logo.png",
+    "composerIcon": "./assets/logo.png",
+    "brandColor": "#1F2937",
+    "defaultPrompt": [
+      "Use the everything-claude-code skills for plan → TDD → verify → review, keep MCP enablement under 10 servers, and prefer /learn and strategic compaction for long sessions."
+    ]
+  }
+}
