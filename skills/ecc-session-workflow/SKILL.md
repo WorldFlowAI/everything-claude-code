@@ -20,8 +20,8 @@ On Codex and other skill-only agents, run the same loop by following each step's
 3. **Implement** — Stay inside the approved plan. Prefer immutability and small diffs (see `rules/coding-style.md`).
 4. **Verify** — Claude Code: `/verify` or the `verification-loop` skill. Codex / others: use the `verification-loop` skill (or `commands/verify.md`): build → types → lint → tests → console.log audit → git status.
 5. **Review** — Claude Code: `/code-review` (and `/refactor-clean` if cleanup is needed). Codex / others: follow `commands/code-review.md` / `commands/refactor-clean.md`. Use the `security-review` skill when touching auth, input, secrets, payments, or new API surfaces.
-6. **Checkpoint** — Claude Code: `/checkpoint`. Codex / others: follow `commands/checkpoint.md` to save verification state before context shifts or session end.
-7. **Learn** — Claude Code: `/learn`. Codex / others: use the `continuous-learning` skill (or `commands/learn.md`) when you resolved a non-obvious error, workaround, or project pattern worth keeping.
+6. **Checkpoint** — Claude Code: `/checkpoint`. Codex / others: follow `commands/checkpoint.md` before context shifts or session end. The log stores only timestamp, name, and Git SHA — also record the latest verify results (test pass/fail counts, coverage) in the checkpoint name or a short note alongside the log entry so later comparison can recover them.
+7. **Learn** — Claude Code: `/learn` (or the `continuous-learning` Stop hook). Codex / others: do not rely on the Stop hook. When you resolved a non-obvious error, workaround, or project pattern, manually extract it into a skill directory `<name>/SKILL.md` with YAML frontmatter (`name`, `description`) under `~/.agents/skills/<name>/` (user-level) or the repo's `.agents/skills/<name>/` (project-level). Use `commands/learn.md` for what to extract; ignore its `~/.claude/skills/learned/` flat-file path.
 
 ## Agents to delegate
 
