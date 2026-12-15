@@ -1,6 +1,6 @@
 {
   "name": "everything-claude-code",
-  "description": "Complete collection of battle-tested Claude Code configs from an Anthropic hackathon winner - agents, skills, hooks, commands, and rules evolved over 10+ months of intensive daily use",
+  "description": "Complete collection of battle-tested Claude Code configs from an Anthropic hackathon winner - agents, skills, hooks, commands, and rules evolved over 10+ months of intensive daily use. Also published as an agent-agnostic skills marketplace via .agents/plugins.",
   "author": {
     "name": "Affaan Mustafa",
     "url": "https://x.com/affaanmustafa"
@@ -20,7 +20,9 @@
     "security",
     "workflow",
     "automation",
-    "best-practices"
+    "best-practices",
+    "codex",
+    "agent-skills"
   ],
   "commands": "./commands",
   "skills": "./skills"

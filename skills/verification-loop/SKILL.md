@@ -1,3 +1,8 @@
+---
+name: verification-loop
+description: Run the project's verification loop after features or before PRs — build, types, lint, tests, console.log audit, and git status in order.
+---
+
 # Verification Loop Skill
 
 A comprehensive verification system for Claude Code sessions.
