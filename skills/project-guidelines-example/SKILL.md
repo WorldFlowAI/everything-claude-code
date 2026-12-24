@@ -1,3 +1,8 @@
+---
+name: project-guidelines-example
+description: Example project-specific skill template covering architecture, structure, patterns, testing, and deployment — copy and adapt for your own codebase.
+---
+
 # Project Guidelines Skill (Example)
 
 This is an example of a project-specific skill. Use this as a template for your own projects.

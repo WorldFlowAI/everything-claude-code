@@ -1,3 +1,8 @@
+---
+name: eval-harness
+description: Define and run eval-driven development checks for agent sessions — capability and regression evals, graders, and pass@k style verification.
+---
+
 # Eval Harness Skill
 
 A formal evaluation framework for Claude Code sessions, implementing eval-driven development (EDD) principles.
