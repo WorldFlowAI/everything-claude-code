@@ -31,7 +31,7 @@ Auto-Update Actions:
 When asked to rewrite or optimize a prompt explicitly:
 
 1. **Detect Intent & Scope**: Identify target files, language/framework, and acceptance criteria.
-2. **Attach Required Skills**: Run `node scripts/detect-skills.js --prompt "<draft>"` and reference the top matched skills.
+2. **Attach Required Skills**: Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --prompt "<draft>"` and reference the top matched skills.
 3. **Include Verification Gates**: Append the appropriate build, typecheck, lint, and test commands for the detected stack.
 4. **Preserve Constraints**: Keep existing code style, security, and immutability rules explicit without bloating the context window.
 

@@ -12,12 +12,10 @@
  *    includes the required skills and update actions
  */
 
-const fs = require('fs');
 const path = require('path');
 const {
   getTempDir,
   readStdinJson,
-  readFile,
   writeFile,
   log
 } = require('../lib/utils');
@@ -25,24 +23,11 @@ const {
   detectRequiredSkills,
   formatPromptContext
 } = require('../lib/skill-detector');
-
-function getPendingSyncPath(sessionId) {
-  return path.join(getTempDir(), `claude-sync-pending-${sessionId}.json`);
-}
+const { readPendingSync } = require('../lib/sync-queue');
 
 function getDetectedCachePath(sessionId) {
-  return path.join(getTempDir(), `claude-detected-skills-${sessionId}.json`);
-}
-
-function readPendingSync(sessionId) {
-  const raw = readFile(getPendingSyncPath(sessionId));
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed.actions) ? parsed.actions : [];
-  } catch {
-    return [];
-  }
+  const safeId = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(getTempDir(), `claude-detected-skills-${safeId}.json`);
 }
 
 async function main() {

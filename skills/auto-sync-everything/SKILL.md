@@ -12,15 +12,15 @@ Ensures Claude never leaves documentation, skills, architecture maps, or rules o
 
 ## When to Activate
 
-- Automatically surfaced when `auto-sync-tracker.js` detects edits to `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `Dockerfile`, `.env.example`, or ECC toolkit files
+- Automatically surfaced when `auto-sync-tracker.js` detects edits to `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Dockerfile`, `docker-compose.yml`/`compose.yml`, `.env.example`, or ECC toolkit files
 - Manually via `/sync-all`
 - Before creating a PR or finishing a milestone
 
 ## Synchronization Workflow
 
-### 1. Re-Detect Project Stack & Skills
+### 1. Re-Detect Project Stack & Pending Sync Queue
 ```bash
-node scripts/detect-skills.js --json
+node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_SESSION_ID:-default}" --json
 ```
 - Verify all detected stacks have matching skills loaded.
 - If `missingSkills` is non-empty, use `skill-scout` to locate or scaffold the needed skill.
@@ -34,13 +34,17 @@ node scripts/detect-skills.js --json
 - Run `/update-codemaps` logic when module boundaries, routes, or schemas change.
 - Update `README.md` component tables if agents, commands, skills, rules, or hooks were added or removed.
 
-### 4. Validate Toolkit Integrity
-```bash
-node tests/run-all.js
-```
-- Confirm `hooks/hooks.json` is valid JSON and all hook scripts exist.
-- Verify every `SKILL.md` has valid `name` and `description` frontmatter.
+### 4. Verify Changes
+- Run the consuming project's own build, typecheck, lint, and test commands.
+- If working inside (or explicitly validating) the `everything-claude-code` plugin checkout itself, run:
+  ```bash
+  node "${CLAUDE_PLUGIN_ROOT}/tests/run-all.js"
+  ```
+- Confirm `hooks/hooks.json` is valid JSON and every new `SKILL.md` has valid `name` and `description` frontmatter.
 
-### 5. Persist Session Learnings
-- Record new non-obvious patterns with `continuous-learning-v2` / `/learn`.
-- Update today's session checkpoint before ending.
+### 5. Acknowledge Completed Sync & Persist Learnings
+- Only after synchronization and verification succeed, clear completed pending sync actions for this session:
+  ```bash
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --session-id "${CLAUDE_SESSION_ID:-default}" --ack-sync
+  ```
+- Record new non-obvious patterns with `continuous-learning-v2` / `/learn` and update today's session checkpoint before ending.

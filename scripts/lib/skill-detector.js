@@ -302,6 +302,7 @@ function discoverSkills(options = {}) {
 
   const locations = [
     { dir: path.join(projectDir, '.claude', 'skills'), source: 'project', allowFlatMd: true },
+    { dir: path.join(projectDir, '.claude', 'skills', 'learned'), source: 'project', allowFlatMd: true },
     { dir: path.join(pluginRoot, 'skills'), source: 'plugin', allowFlatMd: false },
     { dir: path.join(claudeDir, 'skills'), source: 'global', allowFlatMd: false },
     { dir: learnedDir, source: 'learned', allowFlatMd: true }
@@ -348,12 +349,128 @@ function getTopLevelInfo(projectDir) {
 }
 
 /**
+ * Escape special regex characters
+ */
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Match a complete identifier or phrase (treating hyphens/underscores as part of identifiers)
+ */
+function matchesBoundedTerm(text, term, allowLeadingSlash = false) {
+  if (!text || !term) return false;
+  const escaped = escapeRegex(String(term).toLowerCase().trim());
+  if (!escaped) return false;
+  const prefix = allowLeadingSlash ? '(?:^|[^a-z0-9_-])\\/?' : '(?:^|[^a-z0-9_-])';
+  const regex = new RegExp(`${prefix}${escaped}(?=$|[^a-z0-9_-])`, 'i');
+  return regex.test(text);
+}
+
+/**
+ * Extract Python package names from requirements.txt and pyproject.toml dependency sections
+ */
+function extractPythonDeps(projectDir) {
+  const deps = new Set();
+
+  const reqContent = readFile(path.join(projectDir, 'requirements.txt'));
+  if (reqContent) {
+    for (const rawLine of reqContent.split(/\r?\n/)) {
+      const line = rawLine.replace(/#.*$/, '').trim();
+      if (!line || line.startsWith('-')) continue;
+      const m = line.match(/^([a-zA-Z0-9._-]+)/);
+      if (m) deps.add(m[1].toLowerCase());
+    }
+  }
+
+  const pyProject = readFile(path.join(projectDir, 'pyproject.toml'));
+  if (pyProject) {
+    let section = '';
+    let inDepArray = false;
+
+    for (const rawLine of pyProject.split(/\r?\n/)) {
+      const line = rawLine.replace(/#.*$/, '').trim();
+      if (!line) continue;
+
+      const secMatch = line.match(/^\[([^\]]+)\]$/);
+      if (secMatch) {
+        section = secMatch[1].trim().toLowerCase();
+        inDepArray = false;
+        continue;
+      }
+
+      // [tool.poetry.dependencies] or [project.optional-dependencies] key-value style
+      if ((section === 'tool.poetry.dependencies' || section === 'tool.poetry.group.dev.dependencies' || section === 'project.optional-dependencies') && !inDepArray) {
+        const kv = line.match(/^([a-zA-Z0-9._-]+)\s*=/);
+        if (kv && kv[1].toLowerCase() !== 'python') {
+          deps.add(kv[1].toLowerCase());
+        }
+      }
+
+      // Array-style dependencies in [project], [project.optional-dependencies], [dependency-groups]
+      if (section === 'project' || section === 'project.optional-dependencies' || section === 'dependency-groups') {
+        if (/^(dependencies|[a-zA-Z0-9_-]+)\s*=\s*\[/.test(line) && (section !== 'project' || /^dependencies\s*=/.test(line))) {
+          inDepArray = true;
+        }
+        if (inDepArray) {
+          const matches = line.matchAll(/["']([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:[^"']*)["']/g);
+          for (const m of matches) {
+            deps.add(m[1].toLowerCase());
+          }
+          if (line.includes(']')) {
+            inDepArray = false;
+          }
+        }
+      }
+    }
+  }
+
+  return deps;
+}
+
+/**
+ * Extract Rust crate names from Cargo.toml dependency sections
+ */
+function extractCargoDeps(projectDir) {
+  const deps = new Set();
+  const cargoContent = readFile(path.join(projectDir, 'Cargo.toml'));
+  if (!cargoContent) return deps;
+
+  let inDepsSection = false;
+  for (const rawLine of cargoContent.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+
+    const secMatch = line.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      const sec = secMatch[1].trim().toLowerCase();
+      inDepsSection =
+        sec === 'dependencies' ||
+        sec === 'dev-dependencies' ||
+        sec === 'build-dependencies' ||
+        sec === 'workspace.dependencies' ||
+        sec.endsWith('.dependencies');
+      continue;
+    }
+
+    if (inDepsSection) {
+      const kv = line.match(/^([a-zA-Z0-9_-]+)(?:\.[a-zA-Z0-9_-]+)?\s*=/);
+      if (kv) {
+        deps.add(kv[1].toLowerCase());
+      }
+    }
+  }
+
+  return deps;
+}
+
+/**
  * Detect technology stack, docs, and staleness signals in projectDir
  */
 function detectProjectStack(projectDir = process.cwd()) {
   const stacks = new Set();
   const matchedFiles = [];
-  const packageDeps = new Set();
+  const detectedDeps = new Set();
   const { entries, extensions } = getTopLevelInfo(projectDir);
 
   // Read package.json dependencies if present
@@ -364,7 +481,7 @@ function detectProjectStack(projectDir = process.cwd()) {
       const pkg = JSON.parse(pkgContent);
       for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
         if (pkg[section] && typeof pkg[section] === 'object') {
-          Object.keys(pkg[section]).forEach(dep => packageDeps.add(dep));
+          Object.keys(pkg[section]).forEach(dep => detectedDeps.add(dep.toLowerCase()));
         }
       }
     } catch {
@@ -372,11 +489,13 @@ function detectProjectStack(projectDir = process.cwd()) {
     }
   }
 
-  // Read pyproject.toml / requirements.txt hints if present
-  const pyManifest = [
-    readFile(path.join(projectDir, 'pyproject.toml')) || '',
-    readFile(path.join(projectDir, 'requirements.txt')) || ''
-  ].join('\n').toLowerCase();
+  // Read Python and Cargo dependencies cleanly (only dependency entries, never descriptions)
+  for (const dep of extractPythonDeps(projectDir)) {
+    detectedDeps.add(dep);
+  }
+  for (const dep of extractCargoDeps(projectDir)) {
+    detectedDeps.add(dep);
+  }
 
   for (const detector of STACK_DETECTORS) {
     let matched = false;
@@ -400,7 +519,7 @@ function detectProjectStack(projectDir = process.cwd()) {
 
     if (!matched && detector.packageDeps) {
       for (const dep of detector.packageDeps) {
-        if (packageDeps.has(dep) || (pyManifest && pyManifest.includes(dep.toLowerCase()))) {
+        if (detectedDeps.has(dep.toLowerCase())) {
           matched = true;
         }
       }
@@ -505,8 +624,8 @@ function detectRequiredSkills(options = {}) {
     let score = 0;
     const reasons = [];
 
-    // 1. Explicit mention in prompt
-    if (normalizedPrompt && (normalizedPrompt.includes(skill.name.toLowerCase()) || normalizedPrompt.includes(`/${skill.name.toLowerCase()}`))) {
+    // 1. Explicit mention in prompt (match complete skill identifier including hyphens)
+    if (normalizedPrompt && matchesBoundedTerm(normalizedPrompt, skill.name, true)) {
       score += 100;
       reasons.push('explicitly mentioned in prompt');
     }
@@ -531,7 +650,7 @@ function detectRequiredSkills(options = {}) {
       }
     }
     for (const t of skill.triggers) {
-      if (normalizedPrompt.includes(t.toLowerCase())) {
+      if (matchesBoundedTerm(normalizedPrompt, t, false)) {
         score += 30;
         reasons.push(`trigger: ${t}`);
       }

@@ -307,10 +307,54 @@ async function runTests() {
     const sessionId = 'test-sync-noop-' + Date.now();
     const result = await runScript(
       path.join(scriptsDir, 'auto-sync-tracker.js'),
-      JSON.stringify({ tool_input: { file_path: '/repo/src/index.ts' }, session_id: sessionId })
+      JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/repo/src/index.ts' }, session_id: sessionId })
     );
     assert.strictEqual(result.code, 0);
     assert.strictEqual(result.stdout.trim(), '', 'Ordinary edits should not emit stdout');
+  })) passed++; else failed++;
+
+  if (await asyncTest('ignores non-edit tools such as Read even for manifest files', async () => {
+    const sessionId = 'test-sync-read-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/repo/package.json' }, session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.stdout.trim(), '', 'Read tool should not queue sync actions');
+    const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+    assert.ok(!fs.existsSync(syncFile), 'Read tool must not create pending sync file');
+  })) passed++; else failed++;
+
+  if (await asyncTest('hands off pending sync to prompt-skill-updater and clears on ack-sync', async () => {
+    const sessionId = 'test-handoff-' + Date.now();
+    const testDir = createTestDir();
+    try {
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+
+      const promptRes = await runScript(
+        path.join(scriptsDir, 'prompt-skill-updater.js'),
+        JSON.stringify({ prompt: 'check status', cwd: testDir, session_id: sessionId })
+      );
+      assert.strictEqual(promptRes.code, 0);
+      assert.ok(promptRes.stdout.includes('Pending auto-update:'), 'Prompt hook should emit queued Pending auto-update action');
+
+      execSync(`node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --session-id "${sessionId}" --ack-sync`);
+
+      const afterAckRes = await runScript(
+        path.join(scriptsDir, 'prompt-skill-updater.js'),
+        JSON.stringify({ prompt: '', cwd: testDir, session_id: sessionId })
+      );
+      assert.strictEqual(afterAckRes.stdout.trim(), '', 'Cleared session queue should not emit pending actions');
+    } finally {
+      const cacheFile = path.join(os.tmpdir(), `claude-detected-skills-${sessionId}.json`);
+      if (fs.existsSync(cacheFile)) fs.unlinkSync(cacheFile);
+      const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+      if (fs.existsSync(syncFile)) fs.unlinkSync(syncFile);
+      cleanupTestDir(testDir);
+    }
   })) passed++; else failed++;
 
   // hooks.json validation
@@ -328,6 +372,7 @@ async function runTests() {
 
     assert.ok(hooks.hooks.PreToolUse, 'Should have PreToolUse hooks');
     assert.ok(hooks.hooks.PostToolUse, 'Should have PostToolUse hooks');
+    assert.strictEqual(hooks.hooks.PostToolUse[0].matcher, 'Edit|Write', 'auto-sync-tracker should use Edit|Write regex matcher');
     assert.ok(hooks.hooks.SessionStart, 'Should have SessionStart hooks');
     assert.ok(hooks.hooks.UserPromptSubmit, 'Should have UserPromptSubmit hooks');
     assert.ok(hooks.hooks.Stop, 'Should have Stop hooks');

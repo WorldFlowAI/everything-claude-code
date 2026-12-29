@@ -11,12 +11,10 @@
 
 const path = require('path');
 const {
-  getTempDir,
   readStdinJson,
-  readFile,
-  writeFile,
   log
 } = require('../lib/utils');
+const { queuePendingSync } = require('../lib/sync-queue');
 
 const SYNC_RULES = [
   {
@@ -41,10 +39,6 @@ const SYNC_RULES = [
   }
 ];
 
-function getPendingSyncPath(sessionId) {
-  return path.join(getTempDir(), `claude-sync-pending-${sessionId}.json`);
-}
-
 async function main() {
   let input = {};
 
@@ -52,6 +46,12 @@ async function main() {
     input = await readStdinJson();
   } catch {
     input = {};
+  }
+
+  // Defensive guard so non-editing tools (e.g. Read) never queue change actions
+  const toolName = input.tool_name || input.tool || '';
+  if (toolName && !/^(Edit|Write)$/i.test(toolName)) {
+    process.exit(0);
   }
 
   const filePath = input.tool_input?.file_path || input.file_path || '';
@@ -67,26 +67,7 @@ async function main() {
     }
 
     if (matchedActions.length > 0) {
-      const syncPath = getPendingSyncPath(sessionId);
-      let existing = { actions: [], files: [] };
-
-      const rawExisting = readFile(syncPath);
-      if (rawExisting) {
-        try {
-          existing = JSON.parse(rawExisting);
-        } catch {
-          existing = { actions: [], files: [] };
-        }
-      }
-
-      const actions = Array.from(new Set([...(existing.actions || []), ...matchedActions]));
-      const files = Array.from(new Set([...(existing.files || []), filePath]));
-
-      writeFile(syncPath, JSON.stringify({
-        updatedAt: new Date().toISOString(),
-        actions,
-        files
-      }, null, 2));
+      queuePendingSync(sessionId, matchedActions, [filePath]);
 
       log(`[AutoSyncTracker] Queued auto-update for ${path.basename(filePath)}`);
 

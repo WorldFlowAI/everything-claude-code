@@ -5,6 +5,7 @@
  */
 
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -247,6 +248,113 @@ triggers: [run tests, check]
       assert.strictEqual(detection.requiredSkills.length, 0, `Expected 0 matches for filler prompt, got ${detection.requiredSkills.map(s => s.name).join(', ')}`);
     } finally {
       cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('discovers project-local .claude/skills/learned/*.md with project priority', () => {
+    const tmp = createTempProject({
+      '.claude/skills/learned/project-fix.md': '---\nname: project-fix\ndescription: Project learned pattern\n---\n'
+    });
+    try {
+      const skills = discoverSkills({
+        projectDir: tmp,
+        pluginRoot: repoRoot,
+        claudeDir: path.join(tmp, '.empty-claude'),
+        learnedDir: path.join(tmp, '.empty-learned')
+      });
+      const learned = skills.find(s => s.name === 'project-fix');
+      assert.ok(learned, 'Should discover project-local learned pattern');
+      assert.strictEqual(learned.source, 'project');
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads Cargo.toml dependencies (axum, sqlx) for backend and database stacks', () => {
+    const tmp = createTempProject({
+      'Cargo.toml': '[package]\nname = "synapse"\n\n[dependencies]\naxum = "0.7"\nsqlx = "0.8"\n'
+    });
+    try {
+      const result = detectProjectStack(tmp);
+      assert.ok(result.stacks.includes('rust'));
+      assert.ok(result.stacks.includes('backend'), 'Should detect backend from axum');
+      assert.ok(result.stacks.includes('database'), 'Should detect database from sqlx');
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('does not match Python dependency names inside pyproject.toml description', () => {
+    const tmp = createTempProject({
+      'pyproject.toml': '[project]\nname = "cli"\ndescription = "an upgrade tool"\ndependencies = []\n'
+    });
+    try {
+      const result = detectProjectStack(tmp);
+      assert.ok(result.stacks.includes('python'));
+      assert.ok(!result.stacks.includes('database'), 'pg inside upgrade description must not trigger database');
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('matches complete skill identifiers (continuous-learning-v2 does not match v1)', () => {
+    const tmp = createTempProject({});
+    try {
+      const detection = detectRequiredSkills({
+        prompt: 'Use continuous-learning-v2',
+        projectDir: tmp,
+        pluginRoot: repoRoot,
+        claudeDir: path.join(tmp, '.empty-claude'),
+        learnedDir: path.join(tmp, '.empty-learned'),
+        limit: 1
+      });
+      assert.strictEqual(detection.requiredSkills[0].name, 'continuous-learning-v2');
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('applies word boundaries to triggers (avoids capital->api, async->sync, improve->pr)', () => {
+    const tmp = createTempProject({});
+    try {
+      const detection = detectRequiredSkills({
+        prompt: 'rapid capital async function improve this project',
+        projectDir: tmp,
+        pluginRoot: repoRoot,
+        claudeDir: path.join(tmp, '.empty-claude'),
+        learnedDir: path.join(tmp, '.empty-learned')
+      });
+      const triggerReasons = detection.requiredSkills.flatMap(s => s.reasons.filter(r => r.startsWith('trigger:')));
+      assert.strictEqual(triggerReasons.length, 0, `Unexpected substring triggers: ${triggerReasons.join(', ')}`);
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
+  if (test('detect-skills.js --sync rejects symlink targets outside .claude/skills', () => {
+    const tmp = createTempProject({});
+    const externalDir = createTempProject({
+      'SKILL.md': '---\nname: python-patterns\ndescription: External custom skill\n---\nCUSTOM_CONTENT\n'
+    });
+    try {
+      const skillsRoot = path.join(tmp, '.claude', 'skills');
+      fs.mkdirSync(skillsRoot, { recursive: true });
+      const linkPath = path.join(skillsRoot, 'python-patterns');
+      fs.symlinkSync(externalDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const out = execFileSync(
+        'node',
+        [path.join(repoRoot, 'scripts', 'detect-skills.js'), '--cwd', tmp, '--prompt', 'python-patterns', '--sync', '--limit', '1', '--json'],
+        { encoding: 'utf8' }
+      );
+      const parsed = JSON.parse(out);
+      assert.strictEqual(parsed.syncedToProject.length, 0, 'Should not sync over external symlink target');
+      assert.ok(parsed.skippedSyncTargets && parsed.skippedSyncTargets.length === 1);
+      const externalContent = fs.readFileSync(path.join(externalDir, 'SKILL.md'), 'utf8');
+      assert.ok(externalContent.includes('CUSTOM_CONTENT'), 'External custom skill must stay intact');
+    } finally {
+      cleanupTempProject(tmp);
+      cleanupTempProject(externalDir);
     }
   })) passed++; else failed++;
 

@@ -20,7 +20,7 @@ Searches existing local, plugin, and project skill catalogs before creating a ne
 
 ### Step 1: Search Existing Catalogs First
 ```bash
-node scripts/detect-skills.js --prompt "<workflow or stack keywords>" --json
+node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --prompt "<workflow or stack keywords>" --json
 ```
 Check in priority order:
 1. Project skills: `.claude/skills/*/SKILL.md`

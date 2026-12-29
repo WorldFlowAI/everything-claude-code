@@ -8,10 +8,17 @@ Analyze a user prompt against the current repository and return (or apply) an up
 
 ## Instructions
 
-1. Run `node scripts/detect-skills.js --prompt "<user prompt>" --json`
-2. Inspect the detected `stacks`, `requiredSkills`, `missingSkills`, and `syncActions`.
-3. Update the prompt context to reference:
+1. Run the detector from the plugin installation against the current project (passing `--session-id` so pending edits from the session sync queue are included in `syncActions`):
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_SESSION_ID:-default}" --prompt "<user prompt>" --json
+   ```
+2. Detect the active package manager for the project (since `detect-skills.js` reports `project.stacks` rather than a package manager field):
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/setup-package-manager.js" --detect
+   ```
+3. Inspect the detected `stacks`, `requiredSkills`, `missingSkills`, `syncActions`, and package manager output.
+4. Update the prompt context to reference:
    - The exact required `SKILL.md` paths
    - The detected package manager and language conventions
    - Required test/verification commands and any pending auto-sync updates
-4. Keep the enriched prompt concise and focused on the requested task.
+5. Keep the enriched prompt concise and focused on the requested task.
