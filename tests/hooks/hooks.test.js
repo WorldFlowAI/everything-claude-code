@@ -238,6 +238,70 @@ async function runTests() {
     cleanupTestDir(testDir);
   })) passed++; else failed++;
 
+  // prompt-skill-updater.js tests
+  console.log('\nprompt-skill-updater.js:');
+
+  if (await asyncTest('exits cleanly on empty prompt', async () => {
+    const sessionId = 'test-prompt-empty-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'prompt-skill-updater.js'),
+      JSON.stringify({ prompt: '', session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0, `Exit code should be 0, got ${result.code}`);
+    assert.strictEqual(result.stdout.trim(), '', 'Empty prompt should not emit stdout context');
+  })) passed++; else failed++;
+
+  if (await asyncTest('injects AutoSkillContext for matching prompt and stack', async () => {
+    const testDir = createTestDir();
+    fs.writeFileSync(path.join(testDir, 'Cargo.toml'), '[package]\nname = "synapse"\n');
+    const sessionId = 'test-prompt-rust-' + Date.now();
+
+    const result = await runScript(
+      path.join(scriptsDir, 'prompt-skill-updater.js'),
+      JSON.stringify({
+        prompt: 'Implement a Rust module and auto update docs',
+        cwd: testDir,
+        session_id: sessionId
+      })
+    );
+
+    assert.strictEqual(result.code, 0);
+    assert.ok(result.stdout.includes('[AutoSkillContext]'), 'Should inject AutoSkillContext to stdout');
+    assert.ok(result.stdout.includes('rust-patterns'), 'Should detect rust-patterns');
+    assert.ok(result.stderr.includes('[PromptSkillUpdater]'), 'Should log summary to stderr');
+
+    const cacheFile = path.join(os.tmpdir(), `claude-detected-skills-${sessionId}.json`);
+    if (fs.existsSync(cacheFile)) fs.unlinkSync(cacheFile);
+    cleanupTestDir(testDir);
+  })) passed++; else failed++;
+
+  // auto-sync-tracker.js tests
+  console.log('\nauto-sync-tracker.js:');
+
+  if (await asyncTest('queues pending auto-sync on manifest edit and passes stdin through', async () => {
+    const sessionId = 'test-sync-' + Date.now();
+    const payload = {
+      tool_input: { file_path: '/repo/package.json' },
+      session_id: sessionId
+    };
+
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify(payload)
+    );
+
+    assert.strictEqual(result.code, 0);
+    assert.ok(result.stderr.includes('[AutoSyncTracker]'), 'Should log queued update');
+    const parsedOut = JSON.parse(result.stdout.trim());
+    assert.strictEqual(parsedOut.tool_input.file_path, '/repo/package.json');
+
+    const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+    assert.ok(fs.existsSync(syncFile), 'Should create pending sync file');
+    const syncData = JSON.parse(fs.readFileSync(syncFile, 'utf8'));
+    assert.ok(syncData.actions.length > 0, 'Should record sync action');
+    fs.unlinkSync(syncFile);
+  })) passed++; else failed++;
+
   // hooks.json validation
   console.log('\nhooks.json Validation:');
 
@@ -254,6 +318,7 @@ async function runTests() {
     assert.ok(hooks.hooks.PreToolUse, 'Should have PreToolUse hooks');
     assert.ok(hooks.hooks.PostToolUse, 'Should have PostToolUse hooks');
     assert.ok(hooks.hooks.SessionStart, 'Should have SessionStart hooks');
+    assert.ok(hooks.hooks.UserPromptSubmit, 'Should have UserPromptSubmit hooks');
     assert.ok(hooks.hooks.Stop, 'Should have Stop hooks');
     assert.ok(hooks.hooks.PreCompact, 'Should have PreCompact hooks');
   })) passed++; else failed++;

@@ -74,10 +74,32 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/session-start.js\""
           }
         ],
-        "description": "Load previous context and detect package manager on new session"
+        "description": "Load previous context, detect package manager, and auto-detect required skills on new session"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/prompt-skill-updater.js\""
+          }
+        ],
+        "description": "Automatically detect required skills and inject prompt context and pending sync updates"
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "tool == \"Edit\" || tool == \"Write\"",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/auto-sync-tracker.js\""
+          }
+        ],
+        "description": "Track manifest, config, and toolkit edits to queue automatic skill and documentation updates"
+      },
       {
         "matcher": "tool == \"Bash\"",
         "hooks": [

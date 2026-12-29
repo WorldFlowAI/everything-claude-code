@@ -7,8 +7,8 @@ Quick reference for using the everything-claude-code toolkit with synapse and ar
 | Type | Items |
 |------|-------|
 | **Agents** | architect, build-error-resolver, code-reviewer, planner, refactor-cleaner, security-reviewer, tdd-guide |
-| **Commands** | /build-fix, /checkpoint, /code-review, /learn, /plan, /refactor-clean, /tdd, /verify |
-| **Skills** | backend-patterns, coding-standards, continuous-learning, eval-harness, security-review, verification-loop |
+| **Commands** | /build-fix, /checkpoint, /code-review, /detect-skills, /learn, /plan, /prompt-update, /refactor-clean, /sync-all, /tdd, /verify |
+| **Skills** | api-design, auto-sync-everything, backend-patterns, coding-standards, continuous-learning, continuous-learning-v2, database-migrations, docker-patterns, eval-harness, git-ops-workflow, living-docs-sync, prompt-auto-updater, python-patterns, rust-patterns, security-review, skill-auto-detector, skill-scout, verification-loop |
 | **Rules** | coding-style, git-workflow, security, testing |
 | **Hooks** | memory-persistence, strategic-compact, continuous-learning-activator |
 
@@ -109,9 +109,11 @@ These run automatically - no action needed:
 
 | Hook | When | What it does |
 |------|------|--------------|
-| SessionStart | New session | Loads recent session context |
+| SessionStart | New session | Loads recent session context and auto-detects project stack & required skills |
+| UserPromptSubmit | Every prompt | Automatically injects required skills and pending auto-sync updates into prompt context |
+| PostToolUse (Edit/Write) | Manifest/skill/doc edits | Queues automatic skill, documentation, and codemap sync tasks |
 | PreCompact | Before /compact | Saves state before context reduction |
-| Stop | Session end | Persists learnings, runs continuous-learning |
+| SessionEnd | Session end | Persists learnings, runs continuous-learning |
 | PreToolUse (Edit/Write) | Every ~50 edits | Suggests running /compact |
 
 ### Memory Persistence

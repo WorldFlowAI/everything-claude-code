@@ -13,6 +13,7 @@ const testsDir = __dirname;
 const testFiles = [
   'lib/utils.test.js',
   'lib/package-manager.test.js',
+  'lib/skill-detector.test.js',
   'hooks/hooks.test.js'
 ];
 
