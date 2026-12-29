@@ -380,11 +380,37 @@ function matchesBoundedTerm(text, term, allowLeadingSlash = false) {
 }
 
 /**
+ * Strip TOML `#` comments only when outside single- or double-quoted strings,
+ * preserving quoted URL fragments such as `git+https://...#subdirectory=src`.
+ */
+function stripTomlComment(rawLine) {
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < rawLine.length; i++) {
+    const ch = rawLine[i];
+    if (ch === '\\' && inDouble) {
+      i++;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '#' && !inSingle && !inDouble) {
+      return rawLine.slice(0, i);
+    }
+  }
+
+  return rawLine;
+}
+
+/**
  * Count unquoted '[' minus ']' in a TOML line so extras like "uvicorn[standard]"
  * do not prematurely close a multi-line dependency array.
  */
 function countUnquotedBrackets(line) {
-  const unquoted = line.replace(/"(?:\\.|[^"\\])*"|'(?:[^']*)'/g, '');
+  const unquoted = stripTomlComment(line).replace(/"(?:\\.|[^"\\])*"|'(?:[^']*)'/g, '');
   let delta = 0;
   for (const ch of unquoted) {
     if (ch === '[') delta++;
@@ -415,7 +441,7 @@ function extractPythonDeps(projectDir) {
     let depArrayDepth = 0;
 
     for (const rawLine of pyProject.split(/\r?\n/)) {
-      const line = rawLine.replace(/#.*$/, '').trim();
+      const line = stripTomlComment(rawLine).trim();
       if (!line) continue;
 
       const secMatch = line.match(/^\[([^\]]+)\]$/);
@@ -470,13 +496,13 @@ function extractCargoDeps(projectDir) {
 
   let inDepsSection = false;
   for (const rawLine of cargoContent.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = stripTomlComment(rawLine).trim();
     if (!line) continue;
 
     const secMatch = line.match(/^\[([^\]]+)\]$/);
     if (secMatch) {
       const sec = secMatch[1].trim().toLowerCase();
-      const nested = sec.match(/^(?:dependencies|dev-dependencies|build-dependencies|target\.[^.]+\.(?:dependencies|dev-dependencies|build-dependencies))\.([a-z0-9_-]+)$/);
+      const nested = sec.match(/^(?:dependencies|dev-dependencies|build-dependencies|workspace\.dependencies|target\.[^.]+\.(?:dependencies|dev-dependencies|build-dependencies))\.([a-z0-9_-]+)$/);
       if (nested) {
         deps.add(nested[1]);
         inDepsSection = false;

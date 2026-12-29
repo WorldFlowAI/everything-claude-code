@@ -3,8 +3,8 @@
  *
  * Shared helpers for tracking, reading, and acknowledging pending
  * documentation/skill sync actions within a Claude Code session.
- * Uses file locking and monotonic snapshot sequences to prevent lost
- * updates across concurrent hook and CLI processes.
+ * Uses token-verified file locking and a persistent monotonic sequence
+ * counter to prevent lost updates across concurrent hook and CLI processes.
  *
  * Cross-platform (Windows, macOS, Linux)
  */
@@ -17,9 +17,9 @@ const {
   readFile
 } = require('./utils');
 
-const LOCK_RETRY_MS = 10;
-const LOCK_MAX_RETRIES = 200;
-const STALE_LOCK_MS = 10000;
+const LOCK_RETRY_MS = 15;
+const LOCK_MAX_RETRIES = 200; // ~3.0s total budget (> STALE_LOCK_MS so abandoned locks recover)
+const STALE_LOCK_MS = 1500;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -36,9 +36,16 @@ function resolveSessionId(explicitId) {
   );
 }
 
+function getSafeSessionId(sessionId) {
+  return resolveSessionId(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
 function getPendingSyncPath(sessionId) {
-  const safeId = resolveSessionId(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
-  return path.join(getTempDir(), `claude-sync-pending-${safeId}.json`);
+  return path.join(getTempDir(), `claude-sync-pending-${getSafeSessionId(sessionId)}.json`);
+}
+
+function getPendingSeqPath(sessionId) {
+  return path.join(getTempDir(), `claude-sync-seq-${getSafeSessionId(sessionId)}.txt`);
 }
 
 function unlinkIfExists(filePath) {
@@ -51,60 +58,149 @@ function unlinkIfExists(filePath) {
   }
 }
 
-function writeJsonAtomic(filePath, data) {
+function writeFileAtomic(filePath, content) {
   ensureDir(path.dirname(filePath));
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
   fs.renameSync(tmpPath, filePath);
+}
+
+function writeJsonAtomic(filePath, data) {
+  writeFileAtomic(filePath, JSON.stringify(data, null, 2));
+}
+
+function tryRecoverStaleLock(lockPath) {
+  const recoverPath = `${lockPath}.recover`;
+  let recoverFd = null;
+  try {
+    recoverFd = fs.openSync(recoverPath, 'wx');
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      // If a recovery guard itself was abandoned, clear it when stale
+      try {
+        const recStat = fs.statSync(recoverPath);
+        if (Date.now() - recStat.mtimeMs > STALE_LOCK_MS) {
+          unlinkIfExists(recoverPath);
+        }
+      } catch {
+        // Ignore stat races
+      }
+      return false;
+    }
+    throw err;
+  }
+
+  try {
+    let stat;
+    let observedToken;
+    try {
+      stat = fs.statSync(lockPath);
+      observedToken = fs.readFileSync(lockPath, 'utf8');
+    } catch (readErr) {
+      if (readErr && readErr.code === 'ENOENT') {
+        return true;
+      }
+      return false;
+    }
+
+    if (Date.now() - stat.mtimeMs <= STALE_LOCK_MS) {
+      return false;
+    }
+
+    // Re-verify lock content is still the exact expired lock before removing
+    const currentToken = fs.readFileSync(lockPath, 'utf8');
+    if (currentToken === observedToken) {
+      unlinkIfExists(lockPath);
+      return true;
+    }
+    return false;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return true;
+    }
+    return false;
+  } finally {
+    try {
+      if (recoverFd !== null) fs.closeSync(recoverFd);
+    } catch {
+      // Ignore close errors
+    }
+    try {
+      unlinkIfExists(recoverPath);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
 }
 
 function withQueueLock(syncPath, fn) {
   ensureDir(path.dirname(syncPath));
   const lockPath = `${syncPath}.lock`;
+  const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
   let fd = null;
+  let acquired = false;
 
   for (let attempt = 0; attempt <= LOCK_MAX_RETRIES; attempt++) {
     try {
       fd = fs.openSync(lockPath, 'wx');
+      fs.writeFileSync(fd, ownerToken, 'utf8');
+      fs.closeSync(fd);
+      fd = null;
+      acquired = true;
       break;
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close errors
+        }
+        fd = null;
+      }
       if (!err || err.code !== 'EEXIST') {
         throw err;
       }
       try {
         const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
-          unlinkIfExists(lockPath);
+        if (Date.now() - stat.mtimeMs > STALE_LOCK_MS && tryRecoverStaleLock(lockPath)) {
           continue;
         }
       } catch (statErr) {
         if (statErr && statErr.code === 'ENOENT') {
-          continue;
+          if (attempt < LOCK_MAX_RETRIES) {
+            continue;
+          }
+          break;
         }
       }
-      if (attempt === LOCK_MAX_RETRIES) {
-        throw new Error(`Timed out acquiring sync queue lock: ${lockPath}`);
+      if (attempt < LOCK_MAX_RETRIES) {
+        sleepSync(LOCK_RETRY_MS);
       }
-      sleepSync(LOCK_RETRY_MS);
     }
+  }
+
+  if (!acquired) {
+    throw new Error(`Timed out acquiring sync queue lock: ${lockPath}`);
   }
 
   try {
     return fn();
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors during cleanup
-      }
-    }
     try {
-      unlinkIfExists(lockPath);
+      const currentToken = fs.readFileSync(lockPath, 'utf8');
+      if (currentToken === ownerToken) {
+        unlinkIfExists(lockPath);
+      }
     } catch {
-      // Ignore lock cleanup errors after critical section
+      // Lock already removed or unreadable during cleanup
     }
   }
+}
+
+function readPersistentSeq(sessionId, fallbackSeq = 0) {
+  const raw = readFile(getPendingSeqPath(sessionId));
+  const parsed = raw && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : 0;
+  return Math.max(parsed, Number.isInteger(fallbackSeq) ? fallbackSeq : 0);
 }
 
 function normalizeQueueState(parsed) {
@@ -150,13 +246,17 @@ function normalizeQueueState(parsed) {
 
 function readPendingSyncState(sessionId) {
   const raw = readFile(getPendingSyncPath(sessionId));
-  if (!raw) return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+  const base = (() => {
+    if (!raw) return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+    try {
+      return normalizeQueueState(JSON.parse(raw));
+    } catch {
+      return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+    }
+  })();
 
-  try {
-    return normalizeQueueState(JSON.parse(raw));
-  } catch {
-    return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
-  }
+  base.seq = readPersistentSeq(sessionId, base.seq);
+  return base;
 }
 
 function readPendingSync(sessionId) {
@@ -165,10 +265,11 @@ function readPendingSync(sessionId) {
 
 function queuePendingSync(sessionId, newActions = [], newFiles = []) {
   const syncPath = getPendingSyncPath(sessionId);
+  const seqPath = getPendingSeqPath(sessionId);
 
   return withQueueLock(syncPath, () => {
     const existing = readPendingSyncState(sessionId);
-    const nextSeq = existing.seq + 1;
+    const nextSeq = readPersistentSeq(sessionId, existing.seq) + 1;
     const byAction = new Map(existing.items.map(it => [it.action, it]));
 
     for (const action of newActions) {
@@ -188,6 +289,7 @@ function queuePendingSync(sessionId, newActions = [], newFiles = []) {
     const actions = items.map(it => it.action);
     const files = Array.from(new Set([...existing.files, ...newFiles]));
 
+    writeFileAtomic(seqPath, String(nextSeq));
     writeJsonAtomic(syncPath, {
       updatedAt: new Date().toISOString(),
       seq: nextSeq,
@@ -202,17 +304,19 @@ function queuePendingSync(sessionId, newActions = [], newFiles = []) {
 
 /**
  * Acknowledge completed sync actions for a session.
- * - Serialized with queuePendingSync via lock file.
+ * - Serialized with queuePendingSync via token-verified lock file.
  * - When snapshotSeq is provided, only items with seq <= snapshotSeq are eligible
  *   for acknowledgement, preserving any work queued (or re-queued) after that snapshot.
+ * - Persists the monotonic seq counter in a separate file even when the queue file is removed.
  * - Propagates filesystem errors on unlink/write (only ignores ENOENT).
  */
 function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq = null) {
   const syncPath = getPendingSyncPath(sessionId);
 
   return withQueueLock(syncPath, () => {
+    const currentSeq = readPersistentSeq(sessionId, 0);
     if (!fs.existsSync(syncPath)) {
-      return { remaining: [], cleared: 0, seq: 0 };
+      return { remaining: [], cleared: 0, seq: currentSeq };
     }
 
     const existing = readPendingSyncState(sessionId);
@@ -256,6 +360,7 @@ function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq 
 module.exports = {
   resolveSessionId,
   getPendingSyncPath,
+  getPendingSeqPath,
   readPendingSyncState,
   readPendingSync,
   queuePendingSync,

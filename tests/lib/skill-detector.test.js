@@ -504,6 +504,31 @@ version = "0.7"
       const cargoRes = detectProjectStack(cargoTmp);
       assert.ok(cargoRes.stacks.includes('rust'));
       assert.ok(cargoRes.stacks.includes('backend'), 'Nested [dependencies.axum] should trigger backend');
+
+      const wsCargoTmp = createTempProject({
+        'Cargo.toml': '[workspace.dependencies.axum]\nversion = "0.7"\n'
+      });
+      try {
+        const wsCargoRes = detectProjectStack(wsCargoTmp);
+        assert.ok(wsCargoRes.stacks.includes('rust'));
+        assert.ok(wsCargoRes.stacks.includes('backend'), 'Nested [workspace.dependencies.axum] should trigger backend');
+      } finally {
+        cleanupTempProject(wsCargoTmp);
+      }
+
+      const urlFragPyTmp = createTempProject({
+        'pyproject.toml': `[project]
+dependencies = ["requests[security] @ git+https://example.invalid/client.git#subdirectory=src"]
+description = "fastapi client generator"
+`
+      });
+      try {
+        const urlFragRes = detectProjectStack(urlFragPyTmp);
+        assert.ok(urlFragRes.stacks.includes('python'));
+        assert.ok(!urlFragRes.stacks.includes('backend'), 'Quoted URL #subdirectory fragment must not hide closing bracket');
+      } finally {
+        cleanupTempProject(urlFragPyTmp);
+      }
     } finally {
       cleanupTempProject(pyTmp);
       cleanupTempProject(cargoTmp);

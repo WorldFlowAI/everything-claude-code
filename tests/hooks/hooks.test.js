@@ -398,8 +398,76 @@ async function runTests() {
       assert.ok(after.syncActions.some(a => a.includes('Environment template changed')), 'New post-snapshot action must remain pending');
     } finally {
       const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+      const seqFile = path.join(os.tmpdir(), `claude-sync-seq-${sessionId}.txt`);
       if (fs.existsSync(syncFile)) fs.unlinkSync(syncFile);
+      if (fs.existsSync(seqFile)) fs.unlinkSync(seqFile);
       cleanupTestDir(testDir);
+    }
+  })) passed++; else failed++;
+
+  if (await asyncTest('rejects invalid --ack-seq values without clearing pending queue', async () => {
+    const { queuePendingSync, readPendingSync, getPendingSyncPath, getPendingSeqPath } = require('../../scripts/lib/sync-queue');
+    const sessionId = 'test-invalid-seq-' + Date.now();
+    try {
+      queuePendingSync(sessionId, ['Action A'], ['/repo/package.json']);
+      const detectScript = path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js');
+
+      for (const badArg of ['typo', '5x']) {
+        let failedExit = false;
+        try {
+          execSync(`node "${detectScript}" --session-id "${sessionId}" --ack-sync --ack-seq ${badArg}`, { stdio: 'pipe' });
+        } catch {
+          failedExit = true;
+        }
+        assert.ok(failedExit, `--ack-seq ${badArg} must exit non-zero`);
+      }
+
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action A'], 'Pending queue must remain untouched on invalid --ack-seq');
+    } finally {
+      if (fs.existsSync(getPendingSyncPath(sessionId))) fs.unlinkSync(getPendingSyncPath(sessionId));
+      if (fs.existsSync(getPendingSeqPath(sessionId))) fs.unlinkSync(getPendingSeqPath(sessionId));
+    }
+  })) passed++; else failed++;
+
+  if (await asyncTest('keeps monotonic seq across empty queue and recovers fresh abandoned lock within retry budget', async () => {
+    const {
+      queuePendingSync,
+      acknowledgePendingSync,
+      readPendingSync,
+      getPendingSyncPath,
+      getPendingSeqPath
+    } = require('../../scripts/lib/sync-queue');
+    const sessionId = 'test-seq-persist-' + Date.now();
+    const syncPath = getPendingSyncPath(sessionId);
+    const seqPath = getPendingSeqPath(sessionId);
+    const lockPath = `${syncPath}.lock`;
+
+    try {
+      const first = queuePendingSync(sessionId, ['Action 1'], ['/repo/a.json']);
+      assert.strictEqual(first.seq, 1);
+
+      // Clear queue completely (removes syncPath)
+      const cleared = acknowledgePendingSync(sessionId, null, 1);
+      assert.strictEqual(cleared.cleared, 1);
+      assert.ok(!fs.existsSync(syncPath), 'Queue file should be removed when empty');
+
+      // New edit must get seq 2, so stale snapshot seq 1 cannot clear it
+      const second = queuePendingSync(sessionId, ['Action 2'], ['/repo/b.json']);
+      assert.strictEqual(second.seq, 2);
+
+      const staleAck = acknowledgePendingSync(sessionId, null, 1);
+      assert.strictEqual(staleAck.cleared, 0);
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2']);
+
+      // Simulate a freshly-abandoned lock (owned by dead token) and verify recovery succeeds
+      fs.writeFileSync(lockPath, 'dead-pid:0:abandoned', 'utf8');
+      const third = queuePendingSync(sessionId, ['Action 3'], ['/repo/c.json']);
+      assert.strictEqual(third.seq, 3);
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2', 'Action 3']);
+    } finally {
+      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+      if (fs.existsSync(syncPath)) fs.unlinkSync(syncPath);
+      if (fs.existsSync(seqPath)) fs.unlinkSync(seqPath);
     }
   })) passed++; else failed++;
 

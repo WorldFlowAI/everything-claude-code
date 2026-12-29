@@ -54,11 +54,17 @@ function parseArgs(argv) {
       args.json = true;
     } else if (arg === '--sync') {
       args.sync = true;
-    } else if (arg === '--ack-seq' && argv[i + 1] !== undefined) {
-      const parsedSeq = parseInt(argv[++i], 10);
-      if (Number.isFinite(parsedSeq)) {
-        args.ackSeq = parsedSeq;
+    } else if (arg === '--ack-seq') {
+      if (argv[i + 1] === undefined) {
+        console.error('Missing value for --ack-seq');
+        process.exit(1);
       }
+      const rawSeq = argv[++i];
+      if (!/^\d+$/.test(rawSeq) || !Number.isSafeInteger(Number(rawSeq))) {
+        console.error(`Invalid --ack-seq value: ${rawSeq}`);
+        process.exit(1);
+      }
+      args.ackSeq = Number(rawSeq);
     } else if (arg === '--ack-sync') {
       args.ackSync = true;
       if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
