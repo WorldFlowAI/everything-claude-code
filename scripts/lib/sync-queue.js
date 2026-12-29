@@ -3,8 +3,8 @@
  *
  * Shared helpers for tracking, reading, and acknowledging pending
  * documentation/skill sync actions within a Claude Code session.
- * Uses token-verified file locking and a persistent monotonic sequence
- * counter to prevent lost updates across concurrent hook and CLI processes.
+ * Uses PID-liveness-aware file locking and atomic snapshots to prevent
+ * lost updates across concurrent hook and CLI processes.
  *
  * Cross-platform (Windows, macOS, Linux)
  */
@@ -18,12 +18,23 @@ const {
 } = require('./utils');
 
 const LOCK_RETRY_MS = 15;
-const LOCK_MAX_RETRIES = 200; // ~3.0s total budget (> STALE_LOCK_MS so abandoned locks recover)
-const STALE_LOCK_MS = 1500;
+const LOCK_MAX_RETRIES = 300; // ~4.5s total budget to wait on live writers
+const STALE_LOCK_MS = 1500; // Only applies to locks without an active owner PID
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
   Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists under another owner; ESRCH means it is gone
+    return Boolean(err && err.code === 'EPERM');
+  }
 }
 
 function resolveSessionId(explicitId) {
@@ -78,6 +89,17 @@ function writeJsonAtomic(filePath, data) {
   writeFileAtomic(filePath, JSON.stringify(data, null, 2));
 }
 
+function isLockAbandoned(stat, observedToken) {
+  const pidMatch = String(observedToken || '').match(/^(\d+):/);
+  if (pidMatch) {
+    const ownerPid = Number(pidMatch[1]);
+    // Never reclaim a lock while its owner PID is still alive
+    return !isPidAlive(ownerPid);
+  }
+  // Empty/malformed lock (e.g. crashed between openSync and writeFileSync): fall back to age
+  return Date.now() - stat.mtimeMs > STALE_LOCK_MS;
+}
+
 function tryRecoverStaleLock(lockPath) {
   const recoverPath = `${lockPath}.recover`;
   let recoverFd = null;
@@ -85,7 +107,6 @@ function tryRecoverStaleLock(lockPath) {
     recoverFd = fs.openSync(recoverPath, 'wx');
   } catch (err) {
     if (err && err.code === 'EEXIST') {
-      // If a recovery guard itself was abandoned, clear it when stale
       try {
         const recStat = fs.statSync(recoverPath);
         if (Date.now() - recStat.mtimeMs > STALE_LOCK_MS) {
@@ -112,11 +133,11 @@ function tryRecoverStaleLock(lockPath) {
       return false;
     }
 
-    if (Date.now() - stat.mtimeMs <= STALE_LOCK_MS) {
+    if (!isLockAbandoned(stat, observedToken)) {
       return false;
     }
 
-    // Re-verify lock content is still the exact expired lock before removing
+    // Re-verify lock content is still the exact abandoned lock before removing
     const currentToken = fs.readFileSync(lockPath, 'utf8');
     if (currentToken === observedToken) {
       unlinkIfExists(lockPath);
@@ -171,7 +192,8 @@ function withQueueLock(syncPath, fn) {
       }
       try {
         const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > STALE_LOCK_MS && tryRecoverStaleLock(lockPath)) {
+        const token = readFile(lockPath) || '';
+        if (isLockAbandoned(stat, token) && tryRecoverStaleLock(lockPath)) {
           continue;
         }
       } catch (statErr) {
@@ -253,19 +275,28 @@ function normalizeQueueState(parsed) {
   };
 }
 
+/**
+ * Read queue contents and sequence from the same atomic queue file snapshot.
+ * Only falls back to the persistent seq counter when the queue file is absent,
+ * preventing an unlocked reader from pairing older queue items with a newer seq.
+ */
 function readPendingSyncState(sessionId) {
   const raw = readFile(getPendingSyncPath(sessionId));
-  const base = (() => {
-    if (!raw) return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+  if (raw) {
     try {
       return normalizeQueueState(JSON.parse(raw));
     } catch {
-      return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+      return { updatedAt: null, seq: readPersistentSeq(sessionId, 0), items: [], actions: [], files: [] };
     }
-  })();
+  }
 
-  base.seq = readPersistentSeq(sessionId, base.seq);
-  return base;
+  return {
+    updatedAt: null,
+    seq: readPersistentSeq(sessionId, 0),
+    items: [],
+    actions: [],
+    files: []
+  };
 }
 
 function readPendingSync(sessionId) {
@@ -313,14 +344,16 @@ function queuePendingSync(sessionId, newActions = [], newFiles = []) {
 
 /**
  * Acknowledge completed sync actions for a session.
- * - Serialized with queuePendingSync via token-verified lock file.
+ * - Serialized with queuePendingSync via PID-liveness-aware lock file.
  * - When snapshotSeq is provided, only items with seq <= snapshotSeq are eligible
  *   for acknowledgement, preserving any work queued (or re-queued) after that snapshot.
- * - Persists the monotonic seq counter in a separate file even when the queue file is removed.
+ * - Syncs the persistent seq counter before emptying/rewriting the queue file so
+ *   a missing seq file cannot reset sequence numbering.
  * - Propagates filesystem errors on unlink/write (only ignores ENOENT).
  */
 function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq = null) {
   const syncPath = getPendingSyncPath(sessionId);
+  const seqPath = getPendingSeqPath(sessionId);
 
   return withQueueLock(syncPath, () => {
     const currentSeq = readPersistentSeq(sessionId, 0);
@@ -329,6 +362,11 @@ function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq 
     }
 
     const existing = readPendingSyncState(sessionId);
+    const persistedSeq = readPersistentSeq(sessionId, existing.seq);
+    if (persistedSeq > 0) {
+      writeFileAtomic(seqPath, String(persistedSeq));
+    }
+
     const hasFilter = Array.isArray(completedActions) && completedActions.length > 0;
     const toClear = hasFilter
       ? new Set(completedActions.map(a => String(a).trim()).filter(Boolean))
@@ -355,14 +393,14 @@ function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq 
       const remainingFiles = Array.from(new Set(remainingItems.flatMap(it => it.files)));
       writeJsonAtomic(syncPath, {
         updatedAt: new Date().toISOString(),
-        seq: existing.seq,
+        seq: persistedSeq,
         items: remainingItems,
         actions: remaining,
         files: remainingFiles
       });
     }
 
-    return { remaining, cleared, seq: existing.seq };
+    return { remaining, cleared, seq: persistedSeq };
   });
 }
 

@@ -429,11 +429,12 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (await asyncTest('keeps monotonic seq across empty queue and recovers fresh abandoned lock within retry budget', async () => {
+  if (await asyncTest('keeps snapshot seq consistent with queue, restores missing seq file on ack, and does not reclaim live writer lock', async () => {
     const {
       queuePendingSync,
       acknowledgePendingSync,
       readPendingSync,
+      readPendingSyncState,
       getPendingSyncPath,
       getPendingSeqPath
     } = require('../../scripts/lib/sync-queue');
@@ -446,24 +447,67 @@ async function runTests() {
       const first = queuePendingSync(sessionId, ['Action 1'], ['/repo/a.json']);
       assert.strictEqual(first.seq, 1);
 
-      // Clear queue completely (removes syncPath)
+      // Concurrent seqPath bump must not inflate snapshot seq for older syncPath contents
+      fs.writeFileSync(seqPath, '2', 'utf8');
+      const snap = readPendingSyncState(sessionId);
+      assert.strictEqual(snap.seq, 1, 'Snapshot seq must match queue file contents');
+      assert.deepStrictEqual(snap.actions, ['Action 1']);
+
+      // Deleting seqPath while syncPath exists must still preserve seq on acknowledgement
+      fs.unlinkSync(seqPath);
       const cleared = acknowledgePendingSync(sessionId, null, 1);
       assert.strictEqual(cleared.cleared, 1);
       assert.ok(!fs.existsSync(syncPath), 'Queue file should be removed when empty');
+      assert.strictEqual(fs.readFileSync(seqPath, 'utf8').trim(), '1', 'Seq file should be restored before unlinking queue');
 
-      // New edit must get seq 2, so stale snapshot seq 1 cannot clear it
       const second = queuePendingSync(sessionId, ['Action 2'], ['/repo/b.json']);
       assert.strictEqual(second.seq, 2);
-
       const staleAck = acknowledgePendingSync(sessionId, null, 1);
       assert.strictEqual(staleAck.cleared, 0);
       assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2']);
 
-      // Simulate a freshly-abandoned lock (owned by dead token) and verify recovery succeeds
-      fs.writeFileSync(lockPath, 'dead-pid:0:abandoned', 'utf8');
+      // Dead PID lock is recovered immediately
+      const deadProc = require('child_process').spawnSync('node', ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
+      const deadPid = Number(deadProc.stdout.trim());
+      fs.writeFileSync(lockPath, `${deadPid}:0:abandoned`, 'utf8');
       const third = queuePendingSync(sessionId, ['Action 3'], ['/repo/c.json']);
       assert.strictEqual(third.seq, 3);
       assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2', 'Action 3']);
+
+      // Live PID lock held > 1.7s (> STALE_LOCK_MS) must NOT be reclaimed while owner is active
+      const syncQueueModule = path.join(__dirname, '..', '..', 'scripts', 'lib', 'sync-queue.js').replace(/\\/g, '\\\\');
+      const childScript = `
+        const fs = require('fs');
+        const sq = require('${syncQueueModule}');
+        const lockPath = ${JSON.stringify(lockPath)};
+        const tok = process.pid + ':' + Date.now() + ':live';
+        fs.writeFileSync(lockPath, tok, { flag: 'wx' });
+        setTimeout(() => {
+          fs.unlinkSync(lockPath);
+          sq.queuePendingSync(${JSON.stringify(sessionId)}, ['Action Live'], ['/repo/live.json']);
+        }, 1700);
+      `;
+      const liveChild = spawn('node', ['-e', childScript], { stdio: 'ignore' });
+      await new Promise(r => setTimeout(r, 150));
+
+      // Acquire via another child process or directly after waiting; test parent waiting on live lock
+      // Wait until liveChild creates lockPath, then invoke queuePendingSync in a second child so both run concurrently
+      const secondChild = spawn(
+        'node',
+        ['-e', `require('${syncQueueModule}').queuePendingSync(${JSON.stringify(sessionId)}, ['Action Concurrent'], ['/repo/conc.json']);`],
+        { stdio: 'pipe' }
+      );
+
+      const [liveCode, secondCode] = await Promise.all([
+        new Promise(res => liveChild.on('close', res)),
+        new Promise(res => secondChild.on('close', res))
+      ]);
+      assert.strictEqual(liveCode, 0);
+      assert.strictEqual(secondCode, 0);
+
+      const finalActions = readPendingSync(sessionId);
+      assert.ok(finalActions.includes('Action Live'), 'Live lock writer action must be retained');
+      assert.ok(finalActions.includes('Action Concurrent'), 'Waiting writer action must be retained');
     } finally {
       if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
       if (fs.existsSync(syncPath)) fs.unlinkSync(syncPath);
