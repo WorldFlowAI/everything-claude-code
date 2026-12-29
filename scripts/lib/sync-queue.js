@@ -61,8 +61,17 @@ function unlinkIfExists(filePath) {
 function writeFileAtomic(filePath, content) {
   ensureDir(path.dirname(filePath));
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkIfExists(tmpPath);
+    } catch {
+      // Ignore cleanup errors on failed write
+    }
+    throw err;
+  }
 }
 
 function writeJsonAtomic(filePath, data) {

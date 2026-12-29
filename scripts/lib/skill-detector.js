@@ -25,6 +25,12 @@ const STACK_DETECTORS = [
     skills: ['rust-patterns', 'tdd-workflow', 'security-review', 'verification-loop']
   },
   {
+    stack: 'go',
+    files: ['go.mod', 'go.sum'],
+    extensions: ['.go'],
+    skills: ['api-design', 'tdd-workflow', 'security-review', 'verification-loop']
+  },
+  {
     stack: 'python',
     files: ['pyproject.toml', 'requirements.txt', 'setup.py', 'Pipfile', 'pytest.ini'],
     extensions: ['.py'],
@@ -420,6 +426,21 @@ function countUnquotedBrackets(line) {
 }
 
 /**
+ * Extract PEP 508 package names from quoted entries inside a TOML dependency array line.
+ * Handles nested quotes inside environment markers (e.g. `"fastapi>=0.110; python_version >= '3.10'"`).
+ */
+function extractDepsFromTomlArrayLine(line, deps) {
+  const quotedStrings = line.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'/g);
+  for (const match of quotedStrings) {
+    const spec = (match[1] !== undefined ? match[1] : match[2] || '').trim();
+    const pkgMatch = spec.match(/^([a-zA-Z0-9._-]+)/);
+    if (pkgMatch) {
+      deps.add(pkgMatch[1].toLowerCase());
+    }
+  }
+}
+
+/**
  * Extract Python package names from requirements.txt and pyproject.toml dependency sections
  */
 function extractPythonDeps(projectDir) {
@@ -466,17 +487,11 @@ function extractPythonDeps(projectDir) {
       if (section === 'project' || section === 'project.optional-dependencies' || section === 'dependency-groups') {
         if (depArrayDepth === 0 && /^(dependencies|[a-zA-Z0-9_-]+)\s*=\s*\[/.test(line) && (section !== 'project' || /^dependencies\s*=/.test(line))) {
           depArrayDepth += countUnquotedBrackets(line);
-          const matches = line.matchAll(/["']([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:[^"']*)["']/g);
-          for (const m of matches) {
-            deps.add(m[1].toLowerCase());
-          }
+          extractDepsFromTomlArrayLine(line, deps);
           continue;
         }
         if (depArrayDepth > 0) {
-          const matches = line.matchAll(/["']([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:[^"']*)["']/g);
-          for (const m of matches) {
-            deps.add(m[1].toLowerCase());
-          }
+          extractDepsFromTomlArrayLine(line, deps);
           depArrayDepth = Math.max(0, depArrayDepth + countUnquotedBrackets(line));
         }
       }

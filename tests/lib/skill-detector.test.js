@@ -518,16 +518,41 @@ version = "0.7"
 
       const urlFragPyTmp = createTempProject({
         'pyproject.toml': `[project]
-dependencies = ["requests[security] @ git+https://example.invalid/client.git#subdirectory=src"]
-description = "fastapi client generator"
+dependencies = [
+  "requests[security] @ git+https://example.invalid/client.git#subdirectory=src",
+  "fastapi>=0.110; python_version >= '3.10'",
+]
+description = "django client generator"
 `
       });
       try {
         const urlFragRes = detectProjectStack(urlFragPyTmp);
         assert.ok(urlFragRes.stacks.includes('python'));
-        assert.ok(!urlFragRes.stacks.includes('backend'), 'Quoted URL #subdirectory fragment must not hide closing bracket');
+        assert.ok(urlFragRes.stacks.includes('backend'), 'Should parse fastapi with nested marker quotes');
       } finally {
         cleanupTempProject(urlFragPyTmp);
+      }
+
+      const urlFragNoBackendTmp = createTempProject({
+        'pyproject.toml': `[project]
+dependencies = ["requests[security] @ git+https://example.invalid/client.git#subdirectory=src"]
+description = "fastapi client generator"
+`
+      });
+      try {
+        const res = detectProjectStack(urlFragNoBackendTmp);
+        assert.ok(res.stacks.includes('python'));
+        assert.ok(!res.stacks.includes('backend'), 'Quoted URL #subdirectory fragment must not hide closing bracket');
+      } finally {
+        cleanupTempProject(urlFragNoBackendTmp);
+      }
+
+      const goTmp = createTempProject({ 'go.mod': 'module example.com/svc\n' });
+      try {
+        const goRes = detectProjectStack(goTmp);
+        assert.ok(goRes.stacks.includes('go'), 'Should detect go from go.mod');
+      } finally {
+        cleanupTempProject(goTmp);
       }
     } finally {
       cleanupTempProject(pyTmp);

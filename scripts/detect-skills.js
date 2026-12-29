@@ -49,7 +49,8 @@ function parseArgs(argv) {
         args.sessionId = val.trim();
       }
     } else if (arg === '--limit' && argv[i + 1] !== undefined) {
-      args.limit = parseInt(argv[++i], 10) || 8;
+      const parsedLimit = parseInt(argv[++i], 10);
+      args.limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8;
     } else if (arg === '--json') {
       args.json = true;
     } else if (arg === '--sync') {
