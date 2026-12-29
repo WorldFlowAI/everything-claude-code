@@ -14,7 +14,7 @@ const {
   readStdinJson,
   log
 } = require('../lib/utils');
-const { queuePendingSync } = require('../lib/sync-queue');
+const { queuePendingSync, resolveSessionId } = require('../lib/sync-queue');
 
 const SYNC_RULES = [
   {
@@ -55,7 +55,7 @@ async function main() {
   }
 
   const filePath = input.tool_input?.file_path || input.file_path || '';
-  const sessionId = input.session_id || process.env.CLAUDE_SESSION_ID || String(process.ppid || 'default');
+  const sessionId = resolveSessionId(input.session_id);
 
   if (filePath) {
     const matchedActions = [];

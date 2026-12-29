@@ -3,6 +3,8 @@
  *
  * Shared helpers for tracking, reading, and acknowledging pending
  * documentation/skill sync actions within a Claude Code session.
+ * Uses file locking and monotonic snapshot sequences to prevent lost
+ * updates across concurrent hook and CLI processes.
  *
  * Cross-platform (Windows, macOS, Linux)
  */
@@ -10,29 +12,150 @@
 const fs = require('fs');
 const path = require('path');
 const {
+  ensureDir,
   getTempDir,
-  readFile,
-  writeFile
+  readFile
 } = require('./utils');
 
+const LOCK_RETRY_MS = 10;
+const LOCK_MAX_RETRIES = 200;
+const STALE_LOCK_MS = 10000;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function resolveSessionId(explicitId) {
+  const trimmed = explicitId !== undefined && explicitId !== null ? String(explicitId).trim() : '';
+  if (trimmed) return trimmed;
+  return (
+    process.env.CLAUDE_CODE_SESSION_ID ||
+    process.env.CLAUDE_SESSION_ID ||
+    String(process.ppid || 'default')
+  );
+}
+
 function getPendingSyncPath(sessionId) {
-  const safeId = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = resolveSessionId(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
   return path.join(getTempDir(), `claude-sync-pending-${safeId}.json`);
+}
+
+function unlinkIfExists(filePath) {
+  try {
+    fs.unlinkSync(filePath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function withQueueLock(syncPath, fn) {
+  ensureDir(path.dirname(syncPath));
+  const lockPath = `${syncPath}.lock`;
+  let fd = null;
+
+  for (let attempt = 0; attempt <= LOCK_MAX_RETRIES; attempt++) {
+    try {
+      fd = fs.openSync(lockPath, 'wx');
+      break;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') {
+        throw err;
+      }
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+          unlinkIfExists(lockPath);
+          continue;
+        }
+      } catch (statErr) {
+        if (statErr && statErr.code === 'ENOENT') {
+          continue;
+        }
+      }
+      if (attempt === LOCK_MAX_RETRIES) {
+        throw new Error(`Timed out acquiring sync queue lock: ${lockPath}`);
+      }
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors during cleanup
+      }
+    }
+    try {
+      unlinkIfExists(lockPath);
+    } catch {
+      // Ignore lock cleanup errors after critical section
+    }
+  }
+}
+
+function normalizeQueueState(parsed) {
+  if (!parsed || typeof parsed !== 'object') {
+    return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
+  }
+
+  const topSeq = Number.isInteger(parsed.seq) ? parsed.seq : 0;
+  let items = [];
+
+  if (Array.isArray(parsed.items)) {
+    items = parsed.items
+      .filter(it => it && typeof it.action === 'string' && it.action.trim())
+      .map(it => ({
+        action: it.action,
+        files: Array.isArray(it.files) ? it.files : [],
+        seq: Number.isInteger(it.seq) ? it.seq : (topSeq || 1)
+      }));
+  } else if (Array.isArray(parsed.actions)) {
+    const fallbackSeq = topSeq || 1;
+    const files = Array.isArray(parsed.files) ? parsed.files : [];
+    items = parsed.actions
+      .filter(a => typeof a === 'string' && a.trim())
+      .map(action => ({ action, files, seq: fallbackSeq }));
+  }
+
+  const maxItemSeq = items.reduce((max, it) => Math.max(max, it.seq), 0);
+  const seq = Math.max(topSeq, maxItemSeq);
+  const actions = items.map(it => it.action);
+  const files = Array.from(new Set([
+    ...(Array.isArray(parsed.files) ? parsed.files : []),
+    ...items.flatMap(it => it.files)
+  ]));
+
+  return {
+    updatedAt: parsed.updatedAt || null,
+    seq,
+    items,
+    actions,
+    files
+  };
 }
 
 function readPendingSyncState(sessionId) {
   const raw = readFile(getPendingSyncPath(sessionId));
-  if (!raw) return { actions: [], files: [] };
+  if (!raw) return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
 
   try {
-    const parsed = JSON.parse(raw);
-    return {
-      updatedAt: parsed.updatedAt || null,
-      actions: Array.isArray(parsed.actions) ? parsed.actions : [],
-      files: Array.isArray(parsed.files) ? parsed.files : []
-    };
+    return normalizeQueueState(JSON.parse(raw));
   } catch {
-    return { actions: [], files: [] };
+    return { updatedAt: null, seq: 0, items: [], actions: [], files: [] };
   }
 }
 
@@ -42,64 +165,96 @@ function readPendingSync(sessionId) {
 
 function queuePendingSync(sessionId, newActions = [], newFiles = []) {
   const syncPath = getPendingSyncPath(sessionId);
-  const existing = readPendingSyncState(sessionId);
 
-  const actions = Array.from(new Set([...existing.actions, ...newActions]));
-  const files = Array.from(new Set([...existing.files, ...newFiles]));
+  return withQueueLock(syncPath, () => {
+    const existing = readPendingSyncState(sessionId);
+    const nextSeq = existing.seq + 1;
+    const byAction = new Map(existing.items.map(it => [it.action, it]));
 
-  writeFile(syncPath, JSON.stringify({
-    updatedAt: new Date().toISOString(),
-    actions,
-    files
-  }, null, 2));
+    for (const action of newActions) {
+      const prev = byAction.get(action);
+      const mergedFiles = Array.from(new Set([
+        ...(prev ? prev.files : []),
+        ...newFiles
+      ]));
+      byAction.set(action, {
+        action,
+        files: mergedFiles,
+        seq: nextSeq
+      });
+    }
 
-  return { syncPath, actions, files };
+    const items = Array.from(byAction.values());
+    const actions = items.map(it => it.action);
+    const files = Array.from(new Set([...existing.files, ...newFiles]));
+
+    writeJsonAtomic(syncPath, {
+      updatedAt: new Date().toISOString(),
+      seq: nextSeq,
+      items,
+      actions,
+      files
+    });
+
+    return { syncPath, seq: nextSeq, items, actions, files };
+  });
 }
 
 /**
  * Acknowledge completed sync actions for a session.
- * - If completedActions is empty/omitted, clears all pending actions.
- * - If completedActions is provided, removes only matching actions and keeps remaining ones.
+ * - Serialized with queuePendingSync via lock file.
+ * - When snapshotSeq is provided, only items with seq <= snapshotSeq are eligible
+ *   for acknowledgement, preserving any work queued (or re-queued) after that snapshot.
+ * - Propagates filesystem errors on unlink/write (only ignores ENOENT).
  */
-function acknowledgePendingSync(sessionId, completedActions = null) {
+function acknowledgePendingSync(sessionId, completedActions = null, snapshotSeq = null) {
   const syncPath = getPendingSyncPath(sessionId);
-  if (!fs.existsSync(syncPath)) {
-    return { remaining: [], cleared: 0 };
-  }
 
-  const existing = readPendingSyncState(sessionId);
-
-  if (!completedActions || completedActions.length === 0) {
-    try {
-      fs.unlinkSync(syncPath);
-    } catch {
-      // Ignore missing file races
+  return withQueueLock(syncPath, () => {
+    if (!fs.existsSync(syncPath)) {
+      return { remaining: [], cleared: 0, seq: 0 };
     }
-    return { remaining: [], cleared: existing.actions.length };
-  }
 
-  const toClear = new Set(completedActions.map(a => String(a).trim()).filter(Boolean));
-  const remaining = existing.actions.filter(a => !toClear.has(a));
-  const cleared = existing.actions.length - remaining.length;
+    const existing = readPendingSyncState(sessionId);
+    const hasFilter = Array.isArray(completedActions) && completedActions.length > 0;
+    const toClear = hasFilter
+      ? new Set(completedActions.map(a => String(a).trim()).filter(Boolean))
+      : null;
+    const hasSnapshot = snapshotSeq !== null && snapshotSeq !== undefined && Number.isFinite(Number(snapshotSeq));
+    const maxSeq = hasSnapshot ? Number(snapshotSeq) : null;
 
-  if (remaining.length === 0) {
-    try {
-      fs.unlinkSync(syncPath);
-    } catch {
-      // Ignore missing file races
+    const remainingItems = existing.items.filter(item => {
+      if (maxSeq !== null && item.seq > maxSeq) {
+        return true; // Added or re-triggered after the snapshot
+      }
+      if (toClear !== null) {
+        return !toClear.has(item.action);
+      }
+      return false;
+    });
+
+    const cleared = existing.items.length - remainingItems.length;
+    const remaining = remainingItems.map(it => it.action);
+
+    if (remainingItems.length === 0) {
+      unlinkIfExists(syncPath);
+    } else {
+      const remainingFiles = Array.from(new Set(remainingItems.flatMap(it => it.files)));
+      writeJsonAtomic(syncPath, {
+        updatedAt: new Date().toISOString(),
+        seq: existing.seq,
+        items: remainingItems,
+        actions: remaining,
+        files: remainingFiles
+      });
     }
-  } else {
-    writeFile(syncPath, JSON.stringify({
-      updatedAt: new Date().toISOString(),
-      actions: remaining,
-      files: existing.files
-    }, null, 2));
-  }
 
-  return { remaining, cleared };
+    return { remaining, cleared, seq: existing.seq };
+  });
 }
 
 module.exports = {
+  resolveSessionId,
   getPendingSyncPath,
   readPendingSyncState,
   readPendingSync,

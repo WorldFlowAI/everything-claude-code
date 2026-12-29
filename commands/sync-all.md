@@ -8,10 +8,10 @@ Synchronize all project knowledge, skills, documentation, and verification check
 
 ## Instructions
 
-1. **Detect Stack, Skill Drift & Pending Queue**
-   - Run the detector from the plugin installation against the current workspace:
+1. **Detect Stack, Skill Drift & Pending Queue Snapshot**
+   - Run the detector from the plugin installation against the current workspace and record `pendingSyncSnapshotSeq` from the JSON output:
      ```bash
-     node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_SESSION_ID:-default}" --json
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" --json
      ```
    - Ensure required skills for the detected stack are active and up to date.
 
@@ -26,9 +26,10 @@ Synchronize all project knowledge, skills, documentation, and verification check
      ```bash
      node "${CLAUDE_PLUGIN_ROOT}/tests/run-all.js"
      ```
+   - If verification fixes modified manifests, `.env.example`, or toolkit files, re-run step 1 and complete any newly queued updates before acknowledging.
 
-4. **Acknowledge Completed Sync Actions**
-   - Only after all updates and verification checks succeed, acknowledge the session's pending sync queue so completed actions are not repeated on future prompts:
+4. **Acknowledge Completed Sync Snapshot**
+   - Only after all updates and verification checks succeed, acknowledge the completed `pendingSyncSnapshotSeq` (preserving any actions queued after that snapshot, including repeated edits):
      ```bash
-     node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --session-id "${CLAUDE_SESSION_ID:-default}" --ack-sync
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --session-id "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" --ack-sync --ack-seq <pendingSyncSnapshotSeq>
      ```

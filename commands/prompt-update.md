@@ -8,9 +8,9 @@ Analyze a user prompt against the current repository and return (or apply) an up
 
 ## Instructions
 
-1. Run the detector from the plugin installation against the current project (passing `--session-id` so pending edits from the session sync queue are included in `syncActions`):
+1. Run the detector from the plugin installation against the current project (using `CLAUDE_CODE_SESSION_ID` / `CLAUDE_SESSION_ID` so pending edits from the session sync queue are included in `syncActions`):
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_SESSION_ID:-default}" --prompt "<user prompt>" --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" --prompt "<user prompt>" --json
    ```
 2. Detect the active package manager for the project (since `detect-skills.js` reports `project.stacks` rather than a package manager field):
    ```bash

@@ -18,10 +18,11 @@ Ensures Claude never leaves documentation, skills, architecture maps, or rules o
 
 ## Synchronization Workflow
 
-### 1. Re-Detect Project Stack & Pending Sync Queue
+### 1. Re-Detect Project Stack & Pending Sync Queue Snapshot
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_SESSION_ID:-default}" --json
+node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" --json
 ```
+- Record `pendingSyncSnapshotSeq` from the JSON output.
 - Verify all detected stacks have matching skills loaded.
 - If `missingSkills` is non-empty, use `skill-scout` to locate or scaffold the needed skill.
 
@@ -41,10 +42,11 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --cwd . --session-id "${CL
   node "${CLAUDE_PLUGIN_ROOT}/tests/run-all.js"
   ```
 - Confirm `hooks/hooks.json` is valid JSON and every new `SKILL.md` has valid `name` and `description` frontmatter.
+- If verification fixes modified tracked files, re-run step 1 and handle those new updates before acknowledging.
 
-### 5. Acknowledge Completed Sync & Persist Learnings
-- Only after synchronization and verification succeed, clear completed pending sync actions for this session:
+### 5. Acknowledge Completed Snapshot & Persist Learnings
+- Only after synchronization and verification succeed, clear items up to the completed `pendingSyncSnapshotSeq` (preserving anything queued afterward):
   ```bash
-  node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --session-id "${CLAUDE_SESSION_ID:-default}" --ack-sync
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/detect-skills.js" --session-id "${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" --ack-sync --ack-seq <pendingSyncSnapshotSeq>
   ```
 - Record new non-obvious patterns with `continuous-learning-v2` / `/learn` and update today's session checkpoint before ending.

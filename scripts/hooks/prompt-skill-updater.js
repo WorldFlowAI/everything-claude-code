@@ -23,10 +23,10 @@ const {
   detectRequiredSkills,
   formatPromptContext
 } = require('../lib/skill-detector');
-const { readPendingSync } = require('../lib/sync-queue');
+const { readPendingSync, resolveSessionId } = require('../lib/sync-queue');
 
 function getDetectedCachePath(sessionId) {
-  const safeId = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = resolveSessionId(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_');
   return path.join(getTempDir(), `claude-detected-skills-${safeId}.json`);
 }
 
@@ -40,7 +40,7 @@ async function main() {
 
   const prompt = input.prompt || input.user_prompt || input.message || process.env.CLAUDE_USER_PROMPT || '';
   const projectDir = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  const sessionId = input.session_id || process.env.CLAUDE_SESSION_ID || String(process.ppid || 'default');
+  const sessionId = resolveSessionId(input.session_id);
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..', '..');
 
   const pendingSync = readPendingSync(sessionId);

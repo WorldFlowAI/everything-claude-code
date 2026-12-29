@@ -334,7 +334,7 @@ triggers: [run tests, check]
   if (test('detect-skills.js --sync rejects symlink targets outside .claude/skills', () => {
     const tmp = createTempProject({});
     const externalDir = createTempProject({
-      'SKILL.md': '---\nname: python-patterns\ndescription: External custom skill\n---\nCUSTOM_CONTENT\n'
+      'SKILL.md': '---\nname: custom-external\ndescription: External custom skill\n---\nCUSTOM_CONTENT\n'
     });
     try {
       const skillsRoot = path.join(tmp, '.claude', 'skills');
@@ -350,11 +350,163 @@ triggers: [run tests, check]
       const parsed = JSON.parse(out);
       assert.strictEqual(parsed.syncedToProject.length, 0, 'Should not sync over external symlink target');
       assert.ok(parsed.skippedSyncTargets && parsed.skippedSyncTargets.length === 1);
+      assert.ok(
+        parsed.skippedSyncTargets[0].reason.includes('Refusing to follow symlink outside skill directory'),
+        `Unexpected rejection reason: ${parsed.skippedSyncTargets[0].reason}`
+      );
       const externalContent = fs.readFileSync(path.join(externalDir, 'SKILL.md'), 'utf8');
       assert.ok(externalContent.includes('CUSTOM_CONTENT'), 'External custom skill must stay intact');
     } finally {
       cleanupTempProject(tmp);
       cleanupTempProject(externalDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detect-skills.js --sync rejects dangling destination symlinks', () => {
+    const tmp = createTempProject({});
+    const deletedTarget = createTempProject({});
+    try {
+      const skillsRoot = path.join(tmp, '.claude', 'skills');
+      fs.mkdirSync(skillsRoot, { recursive: true });
+      const danglingLink = path.join(skillsRoot, 'python-patterns');
+      fs.symlinkSync(deletedTarget, danglingLink, process.platform === 'win32' ? 'junction' : 'dir');
+      fs.rmSync(deletedTarget, { recursive: true, force: true });
+
+      const out = execFileSync(
+        'node',
+        [path.join(repoRoot, 'scripts', 'detect-skills.js'), '--cwd', tmp, '--prompt', 'python-patterns', '--sync', '--limit', '1', '--json'],
+        { encoding: 'utf8' }
+      );
+      const parsed = JSON.parse(out);
+      assert.strictEqual(parsed.syncedToProject.length, 0);
+      assert.strictEqual(parsed.skippedSyncTargets.length, 1);
+      assert.ok(parsed.skippedSyncTargets[0].reason.includes('Refusing to follow symlink outside skill directory'));
+      assert.ok(!fs.existsSync(deletedTarget), 'Dangling symlink target must not be created');
+    } finally {
+      cleanupTempProject(tmp);
+      if (fs.existsSync(deletedTarget)) cleanupTempProject(deletedTarget);
+    }
+  })) passed++; else failed++;
+
+  if (test('detect-skills.js --sync works through a symlinked --cwd ancestor and refuses overwriting mismatched local skill', () => {
+    const realProject = createTempProject({
+      '.claude/skills/python-patterns/SKILL.md': '---\nname: custom-python\ndescription: Custom local\n---\nLOCAL_EDITS\n'
+    });
+    const aliasParent = createTempProject({});
+    const aliasProject = path.join(aliasParent, 'alias-project');
+    try {
+      fs.symlinkSync(realProject, aliasProject, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const mismatchOut = execFileSync(
+        'node',
+        [path.join(repoRoot, 'scripts', 'detect-skills.js'), '--cwd', aliasProject, '--prompt', 'python-patterns', '--sync', '--limit', '1', '--json'],
+        { encoding: 'utf8' }
+      );
+      const mismatchParsed = JSON.parse(mismatchOut);
+      assert.strictEqual(mismatchParsed.syncedToProject.length, 0);
+      assert.ok(mismatchParsed.skippedSyncTargets[0].reason.includes('not the same plugin skill'));
+      assert.ok(
+        fs.readFileSync(path.join(realProject, '.claude/skills/python-patterns/SKILL.md'), 'utf8').includes('LOCAL_EDITS'),
+        'Local skill contents must remain untouched'
+      );
+
+      const okOut = execFileSync(
+        'node',
+        [path.join(repoRoot, 'scripts', 'detect-skills.js'), '--cwd', aliasProject, '--prompt', 'rust-patterns', '--sync', '--limit', '1', '--json'],
+        { encoding: 'utf8' }
+      );
+      const okParsed = JSON.parse(okOut);
+      assert.deepStrictEqual(okParsed.syncedToProject, ['rust-patterns']);
+    } finally {
+      cleanupTempProject(aliasParent);
+      cleanupTempProject(realProject);
+    }
+  })) passed++; else failed++;
+
+  if (test('discovers symlinked skills and skips broken symlinks in skills directory', () => {
+    const externalSkill = createTempProject({
+      'SKILL.md': '---\nname: linked-skill\ndescription: Symlinked skill\n---\n'
+    });
+    const deletedSkill = createTempProject({});
+    const globalDir = createTempProject({});
+    try {
+      const skillsDir = path.join(globalDir, 'skills');
+      fs.mkdirSync(skillsDir, { recursive: true });
+      fs.symlinkSync(externalSkill, path.join(skillsDir, 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir');
+      fs.symlinkSync(deletedSkill, path.join(skillsDir, 'broken-skill'), process.platform === 'win32' ? 'junction' : 'dir');
+      fs.rmSync(deletedSkill, { recursive: true, force: true });
+
+      const discovered = discoverSkills({
+        projectDir: globalDir,
+        pluginRoot: path.join(globalDir, '.empty-plugin'),
+        claudeDir: globalDir,
+        learnedDir: path.join(globalDir, '.empty-learned')
+      });
+      assert.ok(discovered.some(s => s.name === 'linked-skill'), 'Should discover valid symlinked skill');
+    } finally {
+      cleanupTempProject(externalSkill);
+      if (fs.existsSync(deletedSkill)) cleanupTempProject(deletedSkill);
+      cleanupTempProject(globalDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('parses Poetry group.<name>.dependencies, extras like uvicorn[standard], ignores optional group names, and handles nested Cargo tables', () => {
+    const pyTmp = createTempProject({
+      'pyproject.toml': `[project]
+name = "svc"
+dependencies = [
+  "uvicorn[standard]",
+  "fastapi",
+  "sqlalchemy",
+]
+
+[project.optional-dependencies]
+pg = ["pytest"]
+
+[tool.poetry.group.test.dependencies]
+django = "*"
+`
+    });
+    const cargoTmp = createTempProject({
+      'Cargo.toml': `[package]
+name = "svc"
+
+[dependencies.axum]
+version = "0.7"
+`
+    });
+    try {
+      const pyRes = detectProjectStack(pyTmp);
+      assert.ok(pyRes.stacks.includes('python'));
+      assert.ok(pyRes.stacks.includes('backend'), 'Should detect backend past uvicorn[standard]');
+      assert.ok(pyRes.stacks.includes('database'), 'Should detect database from sqlalchemy');
+
+      const optOnlyTmp = createTempProject({
+        'pyproject.toml': '[project]\nname = "cli"\n[project.optional-dependencies]\npg = ["pytest"]\n'
+      });
+      try {
+        const optRes = detectProjectStack(optOnlyTmp);
+        assert.ok(!optRes.stacks.includes('database'), 'Optional group name pg must not trigger database');
+      } finally {
+        cleanupTempProject(optOnlyTmp);
+      }
+
+      const poetryGroupTmp = createTempProject({
+        'pyproject.toml': '[tool.poetry.group.test.dependencies]\nfastapi = "*"\n'
+      });
+      try {
+        const poetryRes = detectProjectStack(poetryGroupTmp);
+        assert.ok(poetryRes.stacks.includes('backend'), 'Poetry non-dev group should be parsed');
+      } finally {
+        cleanupTempProject(poetryGroupTmp);
+      }
+
+      const cargoRes = detectProjectStack(cargoTmp);
+      assert.ok(cargoRes.stacks.includes('rust'));
+      assert.ok(cargoRes.stacks.includes('backend'), 'Nested [dependencies.axum] should trigger backend');
+    } finally {
+      cleanupTempProject(pyTmp);
+      cleanupTempProject(cargoTmp);
     }
   })) passed++; else failed++;
 

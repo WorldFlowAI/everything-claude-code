@@ -357,6 +357,52 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (await asyncTest('preserves actions added or repeated after snapshot when using --ack-seq and reads CLAUDE_CODE_SESSION_ID', async () => {
+    const sessionId = 'test-snapshot-' + Date.now();
+    const testDir = createTestDir();
+    try {
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+
+      const snapshotOut = execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --cwd "${testDir}" --json`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId }, encoding: 'utf8' }
+      );
+      const snapshot = JSON.parse(snapshotOut);
+      assert.ok(snapshot.pendingSyncSnapshotSeq >= 1);
+      assert.ok(snapshot.syncActions.some(a => a.includes('Dependencies changed')));
+
+      // Simulate a repeated edit to package.json AND a new .env.example edit AFTER the snapshot
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, '.env.example') }, session_id: sessionId })
+      );
+
+      execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --ack-sync --ack-seq ${snapshot.pendingSyncSnapshotSeq}`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }
+      );
+
+      const afterOut = execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --cwd "${testDir}" --json`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId }, encoding: 'utf8' }
+      );
+      const after = JSON.parse(afterOut);
+      assert.ok(after.syncActions.some(a => a.includes('Dependencies changed')), 'Repeated post-snapshot action must remain pending');
+      assert.ok(after.syncActions.some(a => a.includes('Environment template changed')), 'New post-snapshot action must remain pending');
+    } finally {
+      const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+      if (fs.existsSync(syncFile)) fs.unlinkSync(syncFile);
+      cleanupTestDir(testDir);
+    }
+  })) passed++; else failed++;
+
   // hooks.json validation
   console.log('\nhooks.json Validation:');
 

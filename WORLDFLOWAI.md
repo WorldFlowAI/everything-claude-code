@@ -165,11 +165,17 @@ cp -r scripts/hooks ~/.claude/scripts/
 cp -r scripts/lib ~/.claude/scripts/
 ```
 
-Then register `UserPromptSubmit` and `PostToolUse` in `~/.claude/settings.json` using absolute paths to the copied scripts (for example replacing `$HOME` with your expanded home directory):
+Then register `SessionStart`, `UserPromptSubmit`, and `PostToolUse` in `~/.claude/settings.json` using absolute paths to the copied scripts (for example replacing `$HOME` with your expanded home directory):
 
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/scripts/hooks/session-start.js\"" }]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "matcher": "*",

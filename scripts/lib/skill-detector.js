@@ -254,13 +254,25 @@ function readSkillsFromDir(dirPath, source, allowFlatMd = false) {
 
     let skillFile = null;
     let fallbackName = entry.name;
+    let isDir = entry.isDirectory();
+    let isFile = entry.isFile();
 
-    if (entry.isDirectory()) {
+    if (entry.isSymbolicLink()) {
+      try {
+        const stat = fs.statSync(fullPath);
+        isDir = stat.isDirectory();
+        isFile = stat.isFile();
+      } catch {
+        continue; // Skip broken symlinks safely
+      }
+    }
+
+    if (isDir) {
       const candidate = path.join(fullPath, 'SKILL.md');
       if (fs.existsSync(candidate)) {
         skillFile = candidate;
       }
-    } else if (allowFlatMd && entry.isFile() && entry.name.endsWith('.md')) {
+    } else if (allowFlatMd && isFile && entry.name.endsWith('.md')) {
       skillFile = fullPath;
       fallbackName = entry.name.replace(/\.md$/i, '');
     }
@@ -368,6 +380,20 @@ function matchesBoundedTerm(text, term, allowLeadingSlash = false) {
 }
 
 /**
+ * Count unquoted '[' minus ']' in a TOML line so extras like "uvicorn[standard]"
+ * do not prematurely close a multi-line dependency array.
+ */
+function countUnquotedBrackets(line) {
+  const unquoted = line.replace(/"(?:\\.|[^"\\])*"|'(?:[^']*)'/g, '');
+  let delta = 0;
+  for (const ch of unquoted) {
+    if (ch === '[') delta++;
+    else if (ch === ']') delta--;
+  }
+  return delta;
+}
+
+/**
  * Extract Python package names from requirements.txt and pyproject.toml dependency sections
  */
 function extractPythonDeps(projectDir) {
@@ -386,7 +412,7 @@ function extractPythonDeps(projectDir) {
   const pyProject = readFile(path.join(projectDir, 'pyproject.toml'));
   if (pyProject) {
     let section = '';
-    let inDepArray = false;
+    let depArrayDepth = 0;
 
     for (const rawLine of pyProject.split(/\r?\n/)) {
       const line = rawLine.replace(/#.*$/, '').trim();
@@ -395,31 +421,37 @@ function extractPythonDeps(projectDir) {
       const secMatch = line.match(/^\[([^\]]+)\]$/);
       if (secMatch) {
         section = secMatch[1].trim().toLowerCase();
-        inDepArray = false;
+        depArrayDepth = 0;
         continue;
       }
 
-      // [tool.poetry.dependencies] or [project.optional-dependencies] key-value style
-      if ((section === 'tool.poetry.dependencies' || section === 'tool.poetry.group.dev.dependencies' || section === 'project.optional-dependencies') && !inDepArray) {
+      // Poetry key-value dependencies ([tool.poetry.dependencies], [tool.poetry.group.<name>.dependencies])
+      const isPoetryDepsSection =
+        section === 'tool.poetry.dependencies' ||
+        /^tool\.poetry\.group\.[^.]+\.dependencies$/.test(section);
+      if (isPoetryDepsSection && depArrayDepth === 0) {
         const kv = line.match(/^([a-zA-Z0-9._-]+)\s*=/);
         if (kv && kv[1].toLowerCase() !== 'python') {
           deps.add(kv[1].toLowerCase());
         }
       }
 
-      // Array-style dependencies in [project], [project.optional-dependencies], [dependency-groups]
+      // PEP 621 / PEP 735 array-style dependencies ([project], [project.optional-dependencies], [dependency-groups])
       if (section === 'project' || section === 'project.optional-dependencies' || section === 'dependency-groups') {
-        if (/^(dependencies|[a-zA-Z0-9_-]+)\s*=\s*\[/.test(line) && (section !== 'project' || /^dependencies\s*=/.test(line))) {
-          inDepArray = true;
-        }
-        if (inDepArray) {
+        if (depArrayDepth === 0 && /^(dependencies|[a-zA-Z0-9_-]+)\s*=\s*\[/.test(line) && (section !== 'project' || /^dependencies\s*=/.test(line))) {
+          depArrayDepth += countUnquotedBrackets(line);
           const matches = line.matchAll(/["']([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:[^"']*)["']/g);
           for (const m of matches) {
             deps.add(m[1].toLowerCase());
           }
-          if (line.includes(']')) {
-            inDepArray = false;
+          continue;
+        }
+        if (depArrayDepth > 0) {
+          const matches = line.matchAll(/["']([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:[^"']*)["']/g);
+          for (const m of matches) {
+            deps.add(m[1].toLowerCase());
           }
+          depArrayDepth = Math.max(0, depArrayDepth + countUnquotedBrackets(line));
         }
       }
     }
@@ -444,6 +476,13 @@ function extractCargoDeps(projectDir) {
     const secMatch = line.match(/^\[([^\]]+)\]$/);
     if (secMatch) {
       const sec = secMatch[1].trim().toLowerCase();
+      const nested = sec.match(/^(?:dependencies|dev-dependencies|build-dependencies|target\.[^.]+\.(?:dependencies|dev-dependencies|build-dependencies))\.([a-z0-9_-]+)$/);
+      if (nested) {
+        deps.add(nested[1]);
+        inDepsSection = false;
+        continue;
+      }
+
       inDepsSection =
         sec === 'dependencies' ||
         sec === 'dev-dependencies' ||

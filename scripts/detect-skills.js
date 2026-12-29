@@ -7,47 +7,58 @@
  *   node scripts/detect-skills.js --prompt "build a rust api with docker"
  *   node scripts/detect-skills.js --json
  *   node scripts/detect-skills.js --sync
- *   node scripts/detect-skills.js --ack-sync
+ *   node scripts/detect-skills.js --ack-sync --ack-seq 2
  */
 
 const fs = require('fs');
 const path = require('path');
 const {
   detectRequiredSkills,
-  formatPromptContext
+  formatPromptContext,
+  parseSkillFrontmatter
 } = require('./lib/skill-detector');
 const {
-  readPendingSync,
+  resolveSessionId,
+  readPendingSyncState,
   acknowledgePendingSync
 } = require('./lib/sync-queue');
-const { ensureDir } = require('./lib/utils');
+const { ensureDir, readFile } = require('./lib/utils');
 
 function parseArgs(argv) {
   const args = {
     prompt: '',
     projectDir: process.cwd(),
-    sessionId: process.env.CLAUDE_SESSION_ID || String(process.ppid || 'default'),
+    sessionId: resolveSessionId(),
     json: false,
     sync: false,
     ackSync: false,
+    ackSeq: null,
     ackActions: [],
     limit: 8
   };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--prompt' && argv[i + 1]) {
+    if (arg === '--prompt' && argv[i + 1] !== undefined) {
       args.prompt = argv[++i];
-    } else if (arg === '--cwd' && argv[i + 1]) {
+    } else if (arg === '--cwd' && argv[i + 1] !== undefined) {
       args.projectDir = path.resolve(argv[++i]);
-    } else if (arg === '--session-id' && argv[i + 1]) {
-      args.sessionId = argv[++i];
-    } else if (arg === '--limit' && argv[i + 1]) {
+    } else if (arg === '--session-id' && argv[i + 1] !== undefined) {
+      const val = argv[++i];
+      if (val && val.trim()) {
+        args.sessionId = val.trim();
+      }
+    } else if (arg === '--limit' && argv[i + 1] !== undefined) {
       args.limit = parseInt(argv[++i], 10) || 8;
     } else if (arg === '--json') {
       args.json = true;
     } else if (arg === '--sync') {
       args.sync = true;
+    } else if (arg === '--ack-seq' && argv[i + 1] !== undefined) {
+      const parsedSeq = parseInt(argv[++i], 10);
+      if (Number.isFinite(parsedSeq)) {
+        args.ackSeq = parsedSeq;
+      }
     } else if (arg === '--ack-sync') {
       args.ackSync = true;
       if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
@@ -67,25 +78,63 @@ function isPathInside(parentRealPath, candidatePath) {
 }
 
 function assertSafeDestination(targetPath, targetRootReal) {
-  // Walk up to nearest existing ancestor and verify it stays within targetRootReal
   const resolved = path.resolve(targetPath);
   if (!isPathInside(targetRootReal, resolved)) {
     throw new Error(`Unsafe sync target outside skill directory: ${resolved}`);
   }
 
-  if (fs.existsSync(resolved)) {
-    const stat = fs.lstatSync(resolved);
-    if (stat.isSymbolicLink()) {
-      const linkTarget = fs.realpathSync(resolved);
-      if (!isPathInside(targetRootReal, linkTarget)) {
-        throw new Error(`Refusing to follow symlink outside skill directory: ${resolved} -> ${linkTarget}`);
-      }
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return; // Destination does not exist yet; safe inside canonical targetRootReal
     }
-    const realResolved = fs.realpathSync(resolved);
-    if (!isPathInside(targetRootReal, realResolved)) {
-      throw new Error(`Resolved sync target escapes skill directory: ${realResolved}`);
-    }
+    throw err;
   }
+
+  if (stat.isSymbolicLink()) {
+    let linkTarget;
+    try {
+      linkTarget = fs.realpathSync(resolved);
+    } catch {
+      throw new Error(`Refusing to follow symlink outside skill directory (dangling link): ${resolved}`);
+    }
+    if (!isPathInside(targetRootReal, linkTarget)) {
+      throw new Error(`Refusing to follow symlink outside skill directory: ${resolved} -> ${linkTarget}`);
+    }
+    return;
+  }
+
+  const realResolved = fs.realpathSync(resolved);
+  if (!isPathInside(targetRootReal, realResolved)) {
+    throw new Error(`Resolved sync target escapes skill directory: ${realResolved}`);
+  }
+}
+
+function isSameOrFreshSkillDir(destSkillDir, skillName) {
+  let stat;
+  try {
+    stat = fs.lstatSync(destSkillDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return true; // Fresh directory
+    }
+    throw err;
+  }
+
+  if (!stat.isDirectory()) {
+    return false;
+  }
+
+  const destSkillMd = path.join(destSkillDir, 'SKILL.md');
+  const content = readFile(destSkillMd);
+  if (!content) {
+    return false;
+  }
+
+  const { meta } = parseSkillFrontmatter(content);
+  return meta.name === skillName;
 }
 
 function copyDirSync(src, dest, targetRootReal) {
@@ -99,7 +148,7 @@ function copyDirSync(src, dest, targetRootReal) {
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
     const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
+    const destPath = path.join(destReal, entry.name);
 
     assertSafeDestination(destPath, targetRootReal);
 
@@ -121,11 +170,20 @@ function syncSkillsToProject(detection, projectDir, pluginRoot) {
   for (const skill of detection.requiredSkills) {
     if (skill.source !== 'plugin') continue;
     const srcSkillDir = path.join(pluginRoot, 'skills', skill.name);
-    const destSkillDir = path.join(targetRoot, skill.name);
+    // Construct destination from canonical skill root so symlinked --cwd ancestors stay in the same coordinate system
+    const destSkillDir = path.join(targetRootReal, skill.name);
 
     if (!fs.existsSync(srcSkillDir)) continue;
 
     try {
+      assertSafeDestination(destSkillDir, targetRootReal);
+      if (!isSameOrFreshSkillDir(destSkillDir, skill.name)) {
+        skipped.push({
+          name: skill.name,
+          reason: `Existing project skill directory is not the same plugin skill (${skill.name})`
+        });
+        continue;
+      }
       copyDirSync(srcSkillDir, destSkillDir, targetRootReal);
       synced.push(skill.name);
     } catch (err) {
@@ -153,6 +211,7 @@ Options:
   --json                  Output structured JSON
   --sync                  Sync detected plugin skills into <cwd>/.claude/skills/
   --ack-sync [action]     Acknowledge all (or a specific) pending sync action
+  --ack-seq <n>           Only acknowledge pending sync items with seq <= n
   --help, -h              Show this help
 `);
     process.exit(0);
@@ -161,7 +220,8 @@ Options:
   if (args.ackSync) {
     const result = acknowledgePendingSync(
       args.sessionId,
-      args.ackActions.length > 0 ? args.ackActions : null
+      args.ackActions.length > 0 ? args.ackActions : null,
+      args.ackSeq
     );
     if (args.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -172,15 +232,16 @@ Options:
   }
 
   const pluginRoot = path.resolve(__dirname, '..');
-  const pendingSync = readPendingSync(args.sessionId);
+  const pendingState = readPendingSyncState(args.sessionId);
 
   const detection = detectRequiredSkills({
     prompt: args.prompt,
     projectDir: args.projectDir,
     pluginRoot,
-    pendingSync,
+    pendingSync: pendingState.actions,
     limit: args.limit
   });
+  detection.pendingSyncSnapshotSeq = pendingState.seq;
 
   if (args.sync) {
     const syncResult = syncSkillsToProject(detection, args.projectDir, pluginRoot);
@@ -195,6 +256,9 @@ Options:
   } else {
     console.log(formatPromptContext(detection));
     console.log(`\nCatalog size: ${detection.totalCatalogCount} skill(s) scanned`);
+    if (pendingState.actions.length > 0) {
+      console.log(`Pending sync snapshot seq: ${pendingState.seq}`);
+    }
     if (detection.project.staleIndicators.length > 0) {
       console.log('Stale / Missing Workspace Docs:');
       for (const item of detection.project.staleIndicators) {
