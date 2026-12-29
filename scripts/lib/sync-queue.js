@@ -3,12 +3,13 @@
  *
  * Shared helpers for tracking, reading, and acknowledging pending
  * documentation/skill sync actions within a Claude Code session.
- * Uses PID-liveness-aware file locking and atomic snapshots to prevent
- * lost updates across concurrent hook and CLI processes.
+ * Uses PID + process-start-identity file locking and atomic snapshots
+ * to prevent lost updates across concurrent hook and CLI processes.
  *
  * Cross-platform (Windows, macOS, Linux)
  */
 
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -19,7 +20,9 @@ const {
 
 const LOCK_RETRY_MS = 15;
 const LOCK_MAX_RETRIES = 300; // ~4.5s total budget to wait on live writers
-const STALE_LOCK_MS = 1500; // Only applies to locks without an active owner PID
+const STALE_LOCK_MS = 1500;
+const START_MS_TOLERANCE = 5000;
+const OWNER_CHECK_CACHE_MS = 1000;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -35,6 +38,112 @@ function isPidAlive(pid) {
     // EPERM means the process exists under another owner; ESRCH means it is gone
     return Boolean(err && err.code === 'EPERM');
   }
+}
+
+function getLinuxProcStartTicks(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rparen = stat.lastIndexOf(')');
+    if (rparen === -1) return null;
+    const fieldsAfterComm = stat.slice(rparen + 2).trim().split(/\s+/);
+    // Field 22 (1-indexed) is starttime; after pid (1) and comm (2), index 19 is field 22
+    const ticks = fieldsAfterComm[19];
+    return ticks && /^\d+$/.test(ticks) ? ticks : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSelfStartIdentity() {
+  if (process.platform === 'linux') {
+    const ticks = getLinuxProcStartTicks(process.pid);
+    if (ticks) return `ticks-${ticks}`;
+  }
+  return `ms-${Math.round(Date.now() - process.uptime() * 1000)}`;
+}
+
+function getProcessStartMs(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()`
+        ],
+        { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      const ms = Number(out);
+      return Number.isFinite(ms) ? ms : null;
+    }
+
+    if (process.platform === 'darwin') {
+      const out = execFileSync(
+        'ps',
+        ['-p', String(pid), '-o', 'lstart='],
+        { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      if (!out) return null;
+      const ms = Date.parse(out);
+      return Number.isFinite(ms) ? ms : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Returns:
+ *   true  -> live process matches recorded start identity
+ *   false -> PID was reused by a different process
+ *   null  -> cannot verify start identity (fall back conservatively)
+ */
+function verifyOwnerIdentity(ownerPid, startId, createdMs, observedToken, identityCache) {
+  if (!startId) return null;
+
+  const cached = identityCache && identityCache.get(observedToken);
+  if (cached && Date.now() - cached.checkedAt < OWNER_CHECK_CACHE_MS) {
+    return cached.result;
+  }
+
+  let result = null;
+
+  if (startId.startsWith('ticks-') && process.platform === 'linux') {
+    const expectedTicks = startId.slice('ticks-'.length);
+    const actualTicks = getLinuxProcStartTicks(ownerPid);
+    if (actualTicks !== null) {
+      result = actualTicks === expectedTicks;
+    }
+  } else if (startId.startsWith('ms-')) {
+    const expectedMs = Number(startId.slice('ms-'.length));
+    if (Number.isFinite(expectedMs)) {
+      const actualMs = getProcessStartMs(ownerPid);
+      if (actualMs !== null) {
+        const matchesExpected = Math.abs(actualMs - expectedMs) <= START_MS_TOLERANCE;
+        const startedAfterLock = Number.isFinite(createdMs) && actualMs > createdMs + 2000;
+        result = matchesExpected && !startedAfterLock;
+      }
+    }
+  }
+
+  if (identityCache) {
+    identityCache.set(observedToken, { checkedAt: Date.now(), result });
+  }
+  return result;
+}
+
+function parseLockToken(observedToken) {
+  const parts = String(observedToken || '').trim().split(':');
+  if (parts.length >= 1 && /^\d+$/.test(parts[0])) {
+    const ownerPid = Number(parts[0]);
+    const startId = parts[1] && /^(ticks|ms)-\d+$/.test(parts[1]) ? parts[1] : null;
+    const createdMs = parts[2] && /^\d+$/.test(parts[2]) ? Number(parts[2]) : NaN;
+    return { ownerPid, startId, createdMs };
+  }
+  return null;
 }
 
 function resolveSessionId(explicitId) {
@@ -89,18 +198,32 @@ function writeJsonAtomic(filePath, data) {
   writeFileAtomic(filePath, JSON.stringify(data, null, 2));
 }
 
-function isLockAbandoned(stat, observedToken) {
-  const pidMatch = String(observedToken || '').match(/^(\d+):/);
-  if (pidMatch) {
-    const ownerPid = Number(pidMatch[1]);
-    // Never reclaim a lock while its owner PID is still alive
-    return !isPidAlive(ownerPid);
+function isLockAbandoned(stat, observedToken, identityCache) {
+  const parsed = parseLockToken(observedToken);
+  if (parsed) {
+    if (!isPidAlive(parsed.ownerPid)) {
+      return true;
+    }
+    // Check process-start identity once past STALE_LOCK_MS so a reused PID does not stall the queue
+    if (parsed.startId && Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+      const sameOwner = verifyOwnerIdentity(
+        parsed.ownerPid,
+        parsed.startId,
+        parsed.createdMs,
+        observedToken,
+        identityCache
+      );
+      if (sameOwner === false) {
+        return true;
+      }
+    }
+    return false;
   }
   // Empty/malformed lock (e.g. crashed between openSync and writeFileSync): fall back to age
   return Date.now() - stat.mtimeMs > STALE_LOCK_MS;
 }
 
-function tryRecoverStaleLock(lockPath) {
+function tryRecoverStaleLock(lockPath, identityCache) {
   const recoverPath = `${lockPath}.recover`;
   let recoverFd = null;
   try {
@@ -133,7 +256,7 @@ function tryRecoverStaleLock(lockPath) {
       return false;
     }
 
-    if (!isLockAbandoned(stat, observedToken)) {
+    if (!isLockAbandoned(stat, observedToken, identityCache)) {
       return false;
     }
 
@@ -166,7 +289,8 @@ function tryRecoverStaleLock(lockPath) {
 function withQueueLock(syncPath, fn) {
   ensureDir(path.dirname(syncPath));
   const lockPath = `${syncPath}.lock`;
-  const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const ownerToken = `${process.pid}:${getSelfStartIdentity()}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const identityCache = new Map();
   let fd = null;
   let acquired = false;
 
@@ -193,7 +317,7 @@ function withQueueLock(syncPath, fn) {
       try {
         const stat = fs.statSync(lockPath);
         const token = readFile(lockPath) || '';
-        if (isLockAbandoned(stat, token) && tryRecoverStaleLock(lockPath)) {
+        if (isLockAbandoned(stat, token, identityCache) && tryRecoverStaleLock(lockPath, identityCache)) {
           continue;
         }
       } catch (statErr) {
@@ -344,7 +468,7 @@ function queuePendingSync(sessionId, newActions = [], newFiles = []) {
 
 /**
  * Acknowledge completed sync actions for a session.
- * - Serialized with queuePendingSync via PID-liveness-aware lock file.
+ * - Serialized with queuePendingSync via PID + start-identity lock file.
  * - When snapshotSeq is provided, only items with seq <= snapshotSeq are eligible
  *   for acknowledgement, preserving any work queued (or re-queued) after that snapshot.
  * - Syncs the persistent seq counter before emptying/rewriting the queue file so

@@ -474,13 +474,29 @@ async function runTests() {
       assert.strictEqual(third.seq, 3);
       assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2', 'Action 3']);
 
+      // Reused PID lock (live PID whose start identity/createdMs differs from lock token) IS reclaimed once past STALE_LOCK_MS
+      const stalePast = Date.now() - 2000;
+      const fakeStartId = process.platform === 'linux' ? 'ticks-1' : 'ms-1000';
+      fs.writeFileSync(lockPath, `${process.pid}:${fakeStartId}:1000:reused`, 'utf8');
+      fs.utimesSync(lockPath, new Date(stalePast), new Date(stalePast));
+      const reused = queuePendingSync(sessionId, ['Action ReusedPID'], ['/repo/reused.json']);
+      assert.strictEqual(reused.seq, 4);
+      assert.ok(readPendingSync(sessionId).includes('Action ReusedPID'), 'Abandoned lock with reused PID must be reclaimed');
+
       // Live PID lock held > 1.7s (> STALE_LOCK_MS) must NOT be reclaimed while owner is active
-      const syncQueueModule = path.join(__dirname, '..', '..', 'scripts', 'lib', 'sync-queue.js').replace(/\\/g, '\\\\');
+      const waitForChild = child => new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', code => resolve(code));
+      });
+      const syncQueueModule = path.join(__dirname, '..', '..', 'scripts', 'lib', 'sync-queue.js');
       const childScript = `
         const fs = require('fs');
-        const sq = require('${syncQueueModule}');
+        const sq = require(${JSON.stringify(syncQueueModule)});
         const lockPath = ${JSON.stringify(lockPath)};
-        const tok = process.pid + ':' + Date.now() + ':live';
+        const startId = process.platform === 'linux'
+          ? 'ticks-' + fs.readFileSync('/proc/' + process.pid + '/stat', 'utf8').split(')').pop().trim().split(/\\s+/)[19]
+          : 'ms-' + Math.round(Date.now() - process.uptime() * 1000);
+        const tok = process.pid + ':' + startId + ':' + Date.now() + ':live';
         fs.writeFileSync(lockPath, tok, { flag: 'wx' });
         setTimeout(() => {
           fs.unlinkSync(lockPath);
@@ -488,20 +504,17 @@ async function runTests() {
         }, 1700);
       `;
       const liveChild = spawn('node', ['-e', childScript], { stdio: 'ignore' });
+      const liveDone = waitForChild(liveChild);
       await new Promise(r => setTimeout(r, 150));
 
-      // Acquire via another child process or directly after waiting; test parent waiting on live lock
-      // Wait until liveChild creates lockPath, then invoke queuePendingSync in a second child so both run concurrently
       const secondChild = spawn(
         'node',
-        ['-e', `require('${syncQueueModule}').queuePendingSync(${JSON.stringify(sessionId)}, ['Action Concurrent'], ['/repo/conc.json']);`],
+        ['-e', `require(${JSON.stringify(syncQueueModule)}).queuePendingSync(${JSON.stringify(sessionId)}, ['Action Concurrent'], ['/repo/conc.json']);`],
         { stdio: 'pipe' }
       );
+      const secondDone = waitForChild(secondChild);
 
-      const [liveCode, secondCode] = await Promise.all([
-        new Promise(res => liveChild.on('close', res)),
-        new Promise(res => secondChild.on('close', res))
-      ]);
+      const [liveCode, secondCode] = await Promise.all([liveDone, secondDone]);
       assert.strictEqual(liveCode, 0);
       assert.strictEqual(secondCode, 0);
 
