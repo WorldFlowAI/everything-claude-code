@@ -234,6 +234,22 @@ triggers: [run tests, check]
     }
   })) passed++; else failed++;
 
+  if (test('ignores filler English stopwords when ranking skills', () => {
+    const tmp = createTempProject({});
+    try {
+      const detection = detectRequiredSkills({
+        prompt: 'Please use this tool to write hello content and then stop',
+        projectDir: tmp,
+        pluginRoot: repoRoot,
+        claudeDir: path.join(tmp, '.empty-claude'),
+        learnedDir: path.join(tmp, '.empty-learned')
+      });
+      assert.strictEqual(detection.requiredSkills.length, 0, `Expected 0 matches for filler prompt, got ${detection.requiredSkills.map(s => s.name).join(', ')}`);
+    } finally {
+      cleanupTempProject(tmp);
+    }
+  })) passed++; else failed++;
+
   if (test('formatPromptContext formats clean AutoSkillContext block', () => {
     const detection = detectRequiredSkills({
       prompt: 'Auto update everything and review security',

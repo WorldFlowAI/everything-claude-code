@@ -46,12 +46,10 @@ function getPendingSyncPath(sessionId) {
 }
 
 async function main() {
-  let rawInput = '';
   let input = {};
 
   try {
     input = await readStdinJson();
-    rawInput = JSON.stringify(input);
   } catch {
     input = {};
   }
@@ -91,11 +89,14 @@ async function main() {
       }, null, 2));
 
       log(`[AutoSyncTracker] Queued auto-update for ${path.basename(filePath)}`);
-    }
-  }
 
-  if (rawInput) {
-    process.stdout.write(rawInput + '\n');
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PostToolUse',
+          additionalContext: `[AutoSyncTracker] Queued updates after modifying ${path.basename(filePath)}: ${matchedActions.join('; ')}`
+        }
+      }) + '\n');
+    }
   }
 
   process.exit(0);

@@ -278,7 +278,7 @@ async function runTests() {
   // auto-sync-tracker.js tests
   console.log('\nauto-sync-tracker.js:');
 
-  if (await asyncTest('queues pending auto-sync on manifest edit and passes stdin through', async () => {
+  if (await asyncTest('queues pending auto-sync on manifest edit and emits additionalContext', async () => {
     const sessionId = 'test-sync-' + Date.now();
     const payload = {
       tool_input: { file_path: '/repo/package.json' },
@@ -293,13 +293,24 @@ async function runTests() {
     assert.strictEqual(result.code, 0);
     assert.ok(result.stderr.includes('[AutoSyncTracker]'), 'Should log queued update');
     const parsedOut = JSON.parse(result.stdout.trim());
-    assert.strictEqual(parsedOut.tool_input.file_path, '/repo/package.json');
+    assert.strictEqual(parsedOut.hookSpecificOutput.hookEventName, 'PostToolUse');
+    assert.ok(parsedOut.hookSpecificOutput.additionalContext.includes('package.json'));
 
     const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
     assert.ok(fs.existsSync(syncFile), 'Should create pending sync file');
     const syncData = JSON.parse(fs.readFileSync(syncFile, 'utf8'));
     assert.ok(syncData.actions.length > 0, 'Should record sync action');
     fs.unlinkSync(syncFile);
+  })) passed++; else failed++;
+
+  if (await asyncTest('stays silent on ordinary non-manifest file edits', async () => {
+    const sessionId = 'test-sync-noop-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify({ tool_input: { file_path: '/repo/src/index.ts' }, session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.stdout.trim(), '', 'Ordinary edits should not emit stdout');
   })) passed++; else failed++;
 
   // hooks.json validation

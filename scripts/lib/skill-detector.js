@@ -190,6 +190,31 @@ function parseSkillFrontmatter(content) {
   return { meta, body };
 }
 
+const SHORT_TECH_TOKENS = new Set(['go', 'py', 'ts', 'js', 'db', 'ci', 'cd', 'ui', 'ux', 'pr', 'ai', 'ml']);
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'you',
+  'are', 'was', 'were', 'will', 'can', 'should', 'must', 'have', 'has', 'had',
+  'not', 'but', 'all', 'any', 'use', 'used', 'using', 'when', 'where', 'what',
+  'which', 'how', 'why', 'new', 'add', 'set', 'get', 'run', 'make', 'made',
+  'create', 'created', 'write', 'edit', 'read', 'file', 'files', 'code', 'line',
+  'lines', 'then', 'stop', 'hello', 'content', 'tool', 'list', 'see', 'check',
+  'need', 'wants', 'work', 'works', 'based', 'keep', 'only', 'also', 'each',
+  'both', 'more', 'most', 'some', 'such', 'like', 'help', 'please', 'about',
+  'after', 'before', 'between', 'during', 'over', 'under', 'without', 'within',
+  'ensure', 'avoid', 'never', 'always', 'follow', 'following', 'include'
+]);
+
+function tokenizeKeywords(text) {
+  const tokens = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_+-]+/g, ' ')
+    .split(/\s+/)
+    .filter(t => (t.length >= 3 || SHORT_TECH_TOKENS.has(t)) && !STOPWORDS.has(t));
+
+  return Array.from(new Set(tokens));
+}
+
 /**
  * Extract searchable keywords from skill metadata and body
  */
@@ -206,14 +231,7 @@ function extractSkillKeywords(name, meta, body) {
   const headLines = (body || '').split('\n').slice(0, 45).join(' ');
   parts.push(headLines);
 
-  const tokens = parts
-    .join(' ')
-    .toLowerCase()
-    .replace(/[^a-z0-9_+-]+/g, ' ')
-    .split(/\s+/)
-    .filter(t => t.length >= 2);
-
-  return Array.from(new Set(tokens));
+  return tokenizeKeywords(parts.join(' '));
 }
 
 /**
@@ -468,12 +486,7 @@ function detectRequiredSkills(options = {}) {
   const intent = detectPromptIntent(prompt);
 
   const normalizedPrompt = String(prompt || '').toLowerCase();
-  const promptTokens = new Set(
-    normalizedPrompt
-      .replace(/[^a-z0-9_+-]+/g, ' ')
-      .split(/\s+/)
-      .filter(t => t.length >= 2)
-  );
+  const promptTokens = new Set(tokenizeKeywords(normalizedPrompt));
 
   // Build expected skill names from project stack
   const stackExpectedSkills = new Set();
