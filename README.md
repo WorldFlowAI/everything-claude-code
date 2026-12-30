@@ -106,12 +106,24 @@ everything-claude-code/
 |   |-- coding-standards/           # Language best practices
 |   |-- backend-patterns/           # API, database, caching patterns
 |   |-- frontend-patterns/          # React, Next.js patterns
+|   |-- python-patterns/            # Python 3.11+, FastAPI, pytest patterns
+|   |-- rust-patterns/              # Rust workspace, Tokio, Clippy patterns
+|   |-- docker-patterns/            # Multi-stage Docker & Compose patterns
+|   |-- api-design/                 # REST/RPC contracts, pagination, idempotency
+|   |-- database-migrations/        # Zero-downtime schema migrations
+|   |-- git-ops-workflow/           # Branching, commits, PR verification gates
 |   |-- continuous-learning/        # Auto-extract patterns from sessions (Longform Guide)
+|   |-- continuous-learning-v2/     # Project-scoped instinct evolution
 |   |-- strategic-compact/          # Manual compaction suggestions (Longform Guide)
 |   |-- tdd-workflow/               # TDD methodology
 |   |-- security-review/            # Security checklist
 |   |-- eval-harness/               # Verification loop evaluation (Longform Guide)
 |   |-- verification-loop/          # Continuous verification (Longform Guide)
+|   |-- skill-auto-detector/        # Auto-detect stack & prompt required skills
+|   |-- prompt-auto-updater/        # Auto-inject required skills into prompts
+|   |-- auto-sync-everything/       # Auto-sync docs, skills, CLAUDE.md & codemaps
+|   |-- skill-scout/                # Search & scaffold missing skills
+|   |-- living-docs-sync/           # Keep README, Wiki, and codemaps in sync
 |
 |-- commands/         # Slash commands for quick execution
 |   |-- tdd.md              # /tdd - Test-driven development
@@ -124,6 +136,9 @@ everything-claude-code/
 |   |-- checkpoint.md       # /checkpoint - Save verification state (Longform Guide)
 |   |-- verify.md           # /verify - Run verification loop (Longform Guide)
 |   |-- setup-pm.md         # /setup-pm - Configure package manager (NEW)
+|   |-- detect-skills.md    # /detect-skills - Auto-detect required skills
+|   |-- sync-all.md         # /sync-all - Sync skills, docs, and codemaps
+|   |-- prompt-update.md    # /prompt-update - Enrich prompt with detected skills
 |
 |-- rules/            # Always-follow guidelines (copy to ~/.claude/rules/)
 |   |-- security.md         # Mandatory security checks
@@ -142,13 +157,17 @@ everything-claude-code/
 |   |-- lib/                     # Shared utilities
 |   |   |-- utils.js             # Cross-platform file/path/system utilities
 |   |   |-- package-manager.js   # Package manager detection and selection
+|   |   |-- skill-detector.js    # Stack/intent skill detection & prompt formatting
 |   |-- hooks/                   # Hook implementations
-|   |   |-- session-start.js     # Load context on session start
+|   |   |-- session-start.js     # Load context & detect skills on session start
+|   |   |-- prompt-skill-updater.js # Auto-update prompt with required skills
+|   |   |-- auto-sync-tracker.js # Queue automatic skill/doc sync on edits
 |   |   |-- session-end.js       # Save state on session end
 |   |   |-- pre-compact.js       # Pre-compaction state saving
 |   |   |-- suggest-compact.js   # Strategic compaction suggestions
 |   |   |-- evaluate-session.js  # Extract patterns from sessions
 |   |-- setup-package-manager.js # Interactive PM setup
+|   |-- detect-skills.js         # Skill detection & project sync CLI
 |
 |-- tests/            # Test suite (NEW)
 |   |-- lib/                     # Library tests

@@ -7,8 +7,8 @@ Quick reference for using the everything-claude-code toolkit with synapse and ar
 | Type | Items |
 |------|-------|
 | **Agents** | architect, build-error-resolver, code-reviewer, planner, refactor-cleaner, security-reviewer, tdd-guide |
-| **Commands** | /build-fix, /checkpoint, /code-review, /learn, /plan, /refactor-clean, /tdd, /verify |
-| **Skills** | backend-patterns, coding-standards, continuous-learning, eval-harness, security-review, verification-loop |
+| **Commands** | /build-fix, /checkpoint, /code-review, /detect-skills, /learn, /plan, /prompt-update, /refactor-clean, /sync-all, /tdd, /verify |
+| **Skills** | api-design, auto-sync-everything, backend-patterns, coding-standards, continuous-learning, continuous-learning-v2, database-migrations, docker-patterns, eval-harness, git-ops-workflow, living-docs-sync, prompt-auto-updater, python-patterns, rust-patterns, security-review, skill-auto-detector, skill-scout, verification-loop |
 | **Rules** | coding-style, git-workflow, security, testing |
 | **Hooks** | memory-persistence, strategic-compact, continuous-learning-activator |
 
@@ -109,9 +109,11 @@ These run automatically - no action needed:
 
 | Hook | When | What it does |
 |------|------|--------------|
-| SessionStart | New session | Loads recent session context |
+| SessionStart | New session | Loads recent session context and logs detected project stack and recommended/missing skill names |
+| UserPromptSubmit | Every prompt | Automatically injects required skills (with paths) and pending auto-sync updates into prompt context |
+| PostToolUse (`Edit\|Write`) | Tracked manifest/config/toolkit edits | Queues sync work when editing `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Dockerfile`, `docker-compose.yml`/`compose.yml`, `.env.example`, or toolkit files (`skills/*/SKILL.md`, `commands/*.md`, `agents/*.md`, `rules/*.md`, `hooks/hooks.json`). Edits to `README.md`, `CLAUDE.md`, other docs, or `codemaps/` are not auto-tracked and use `/sync-all`. |
 | PreCompact | Before /compact | Saves state before context reduction |
-| Stop | Session end | Persists learnings, runs continuous-learning |
+| SessionEnd | Session end | Persists learnings, runs continuous-learning |
 | PreToolUse (Edit/Write) | Every ~50 edits | Suggests running /compact |
 
 ### Memory Persistence
@@ -144,14 +146,50 @@ After ~50 tool calls, you'll see a suggestion to run `/compact`. This helps main
 
 ## Updating
 
+Plugin installations (via `/plugin install`) automatically keep `hooks/hooks.json` and `${CLAUDE_PLUGIN_ROOT}/scripts/` synchronized.
+
+For manual installations (without plugin install, where `${CLAUDE_PLUGIN_ROOT}` is not set):
+
 ```bash
 cd ~/dev/worldflowai/everything-claude-code
 git pull
 
-# Symlinks auto-update, but hooks need re-copy if changed:
+# Copy legacy shell hooks if used
 cp -r hooks/memory-persistence ~/.claude/hooks/
 cp -r hooks/strategic-compact ~/.claude/hooks/
 chmod +x ~/.claude/hooks/*/*.sh
+
+# Copy Node.js hook scripts and shared libraries to a stable path
+mkdir -p ~/.claude/scripts
+cp -r scripts/hooks ~/.claude/scripts/
+cp -r scripts/lib ~/.claude/scripts/
+```
+
+Then register `SessionStart`, `UserPromptSubmit`, and `PostToolUse` in `~/.claude/settings.json` using absolute paths to the copied scripts (for example replacing `$HOME` with your expanded home directory):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/scripts/hooks/session-start.js\"" }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/scripts/hooks/prompt-skill-updater.js\"" }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/scripts/hooks/auto-sync-tracker.js\"" }]
+      }
+    ]
+  }
+}
 ```
 
 ## File Locations

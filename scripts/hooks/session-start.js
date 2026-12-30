@@ -17,6 +17,7 @@ const {
   log
 } = require('../lib/utils');
 const { getPackageManager, getSelectionPrompt } = require('../lib/package-manager');
+const { detectRequiredSkills } = require('../lib/skill-detector');
 
 async function main() {
   const sessionsDir = getSessionsDir();
@@ -50,6 +51,26 @@ async function main() {
   if (pm.source === 'fallback' || pm.source === 'default') {
     log('[SessionStart] No package manager preference found.');
     log(getSelectionPrompt());
+  }
+
+  // Detect project stack and required skills automatically
+  const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, '..', '..');
+  const detection = detectRequiredSkills({
+    projectDir: process.cwd(),
+    pluginRoot,
+    limit: 5
+  });
+
+  if (detection.project.stacks.length > 0) {
+    log(`[SessionStart] Detected stack: ${detection.project.stacks.join(', ')}`);
+  }
+
+  if (detection.requiredSkills.length > 0) {
+    log(`[SessionStart] Recommended skills: ${detection.requiredSkills.map(s => s.name).join(', ')}`);
+  }
+
+  if (detection.missingSkills.length > 0) {
+    log(`[SessionStart] Missing skills detected: ${detection.missingSkills.join(', ')}`);
   }
 
   process.exit(0);

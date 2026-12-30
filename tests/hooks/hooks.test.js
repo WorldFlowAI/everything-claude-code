@@ -238,6 +238,296 @@ async function runTests() {
     cleanupTestDir(testDir);
   })) passed++; else failed++;
 
+  // prompt-skill-updater.js tests
+  console.log('\nprompt-skill-updater.js:');
+
+  if (await asyncTest('exits cleanly on empty prompt', async () => {
+    const sessionId = 'test-prompt-empty-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'prompt-skill-updater.js'),
+      JSON.stringify({ prompt: '', session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0, `Exit code should be 0, got ${result.code}`);
+    assert.strictEqual(result.stdout.trim(), '', 'Empty prompt should not emit stdout context');
+  })) passed++; else failed++;
+
+  if (await asyncTest('injects AutoSkillContext for matching prompt and stack', async () => {
+    const testDir = createTestDir();
+    fs.writeFileSync(path.join(testDir, 'Cargo.toml'), '[package]\nname = "synapse"\n');
+    const sessionId = 'test-prompt-rust-' + Date.now();
+
+    const result = await runScript(
+      path.join(scriptsDir, 'prompt-skill-updater.js'),
+      JSON.stringify({
+        prompt: 'Implement a Rust module and auto update docs',
+        cwd: testDir,
+        session_id: sessionId
+      })
+    );
+
+    assert.strictEqual(result.code, 0);
+    assert.ok(result.stdout.includes('[AutoSkillContext]'), 'Should inject AutoSkillContext to stdout');
+    assert.ok(result.stdout.includes('rust-patterns'), 'Should detect rust-patterns');
+    assert.ok(result.stderr.includes('[PromptSkillUpdater]'), 'Should log summary to stderr');
+
+    const cacheFile = path.join(os.tmpdir(), `claude-detected-skills-${sessionId}.json`);
+    if (fs.existsSync(cacheFile)) fs.unlinkSync(cacheFile);
+    cleanupTestDir(testDir);
+  })) passed++; else failed++;
+
+  // auto-sync-tracker.js tests
+  console.log('\nauto-sync-tracker.js:');
+
+  if (await asyncTest('queues pending auto-sync on manifest edit and emits additionalContext', async () => {
+    const sessionId = 'test-sync-' + Date.now();
+    const payload = {
+      tool_input: { file_path: '/repo/package.json' },
+      session_id: sessionId
+    };
+
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify(payload)
+    );
+
+    assert.strictEqual(result.code, 0);
+    assert.ok(result.stderr.includes('[AutoSyncTracker]'), 'Should log queued update');
+    const parsedOut = JSON.parse(result.stdout.trim());
+    assert.strictEqual(parsedOut.hookSpecificOutput.hookEventName, 'PostToolUse');
+    assert.ok(parsedOut.hookSpecificOutput.additionalContext.includes('package.json'));
+
+    const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+    assert.ok(fs.existsSync(syncFile), 'Should create pending sync file');
+    const syncData = JSON.parse(fs.readFileSync(syncFile, 'utf8'));
+    assert.ok(syncData.actions.length > 0, 'Should record sync action');
+    fs.unlinkSync(syncFile);
+  })) passed++; else failed++;
+
+  if (await asyncTest('stays silent on ordinary non-manifest file edits', async () => {
+    const sessionId = 'test-sync-noop-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/repo/src/index.ts' }, session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.stdout.trim(), '', 'Ordinary edits should not emit stdout');
+  })) passed++; else failed++;
+
+  if (await asyncTest('ignores non-edit tools such as Read even for manifest files', async () => {
+    const sessionId = 'test-sync-read-' + Date.now();
+    const result = await runScript(
+      path.join(scriptsDir, 'auto-sync-tracker.js'),
+      JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/repo/package.json' }, session_id: sessionId })
+    );
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.stdout.trim(), '', 'Read tool should not queue sync actions');
+    const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+    assert.ok(!fs.existsSync(syncFile), 'Read tool must not create pending sync file');
+  })) passed++; else failed++;
+
+  if (await asyncTest('hands off pending sync to prompt-skill-updater and clears on ack-sync', async () => {
+    const sessionId = 'test-handoff-' + Date.now();
+    const testDir = createTestDir();
+    try {
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+
+      const promptRes = await runScript(
+        path.join(scriptsDir, 'prompt-skill-updater.js'),
+        JSON.stringify({ prompt: 'check status', cwd: testDir, session_id: sessionId })
+      );
+      assert.strictEqual(promptRes.code, 0);
+      assert.ok(promptRes.stdout.includes('Pending auto-update:'), 'Prompt hook should emit queued Pending auto-update action');
+
+      execSync(`node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --session-id "${sessionId}" --ack-sync`);
+
+      const afterAckRes = await runScript(
+        path.join(scriptsDir, 'prompt-skill-updater.js'),
+        JSON.stringify({ prompt: '', cwd: testDir, session_id: sessionId })
+      );
+      assert.strictEqual(afterAckRes.stdout.trim(), '', 'Cleared session queue should not emit pending actions');
+    } finally {
+      const cacheFile = path.join(os.tmpdir(), `claude-detected-skills-${sessionId}.json`);
+      if (fs.existsSync(cacheFile)) fs.unlinkSync(cacheFile);
+      const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+      if (fs.existsSync(syncFile)) fs.unlinkSync(syncFile);
+      cleanupTestDir(testDir);
+    }
+  })) passed++; else failed++;
+
+  if (await asyncTest('preserves actions added or repeated after snapshot when using --ack-seq and reads CLAUDE_CODE_SESSION_ID', async () => {
+    const sessionId = 'test-snapshot-' + Date.now();
+    const testDir = createTestDir();
+    try {
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+
+      const snapshotOut = execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --cwd "${testDir}" --json`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId }, encoding: 'utf8' }
+      );
+      const snapshot = JSON.parse(snapshotOut);
+      assert.ok(snapshot.pendingSyncSnapshotSeq >= 1);
+      assert.ok(snapshot.syncActions.some(a => a.includes('Dependencies changed')));
+
+      // Simulate a repeated edit to package.json AND a new .env.example edit AFTER the snapshot
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(testDir, 'package.json') }, session_id: sessionId })
+      );
+      await runScript(
+        path.join(scriptsDir, 'auto-sync-tracker.js'),
+        JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(testDir, '.env.example') }, session_id: sessionId })
+      );
+
+      execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --ack-sync --ack-seq ${snapshot.pendingSyncSnapshotSeq}`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId } }
+      );
+
+      const afterOut = execSync(
+        `node "${path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js')}" --cwd "${testDir}" --json`,
+        { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessionId }, encoding: 'utf8' }
+      );
+      const after = JSON.parse(afterOut);
+      assert.ok(after.syncActions.some(a => a.includes('Dependencies changed')), 'Repeated post-snapshot action must remain pending');
+      assert.ok(after.syncActions.some(a => a.includes('Environment template changed')), 'New post-snapshot action must remain pending');
+    } finally {
+      const syncFile = path.join(os.tmpdir(), `claude-sync-pending-${sessionId}.json`);
+      const seqFile = path.join(os.tmpdir(), `claude-sync-seq-${sessionId}.txt`);
+      if (fs.existsSync(syncFile)) fs.unlinkSync(syncFile);
+      if (fs.existsSync(seqFile)) fs.unlinkSync(seqFile);
+      cleanupTestDir(testDir);
+    }
+  })) passed++; else failed++;
+
+  if (await asyncTest('rejects invalid --ack-seq values without clearing pending queue', async () => {
+    const { queuePendingSync, readPendingSync, getPendingSyncPath, getPendingSeqPath } = require('../../scripts/lib/sync-queue');
+    const sessionId = 'test-invalid-seq-' + Date.now();
+    try {
+      queuePendingSync(sessionId, ['Action A'], ['/repo/package.json']);
+      const detectScript = path.join(__dirname, '..', '..', 'scripts', 'detect-skills.js');
+
+      for (const badArg of ['typo', '5x']) {
+        let failedExit = false;
+        try {
+          execSync(`node "${detectScript}" --session-id "${sessionId}" --ack-sync --ack-seq ${badArg}`, { stdio: 'pipe' });
+        } catch {
+          failedExit = true;
+        }
+        assert.ok(failedExit, `--ack-seq ${badArg} must exit non-zero`);
+      }
+
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action A'], 'Pending queue must remain untouched on invalid --ack-seq');
+    } finally {
+      if (fs.existsSync(getPendingSyncPath(sessionId))) fs.unlinkSync(getPendingSyncPath(sessionId));
+      if (fs.existsSync(getPendingSeqPath(sessionId))) fs.unlinkSync(getPendingSeqPath(sessionId));
+    }
+  })) passed++; else failed++;
+
+  if (await asyncTest('keeps snapshot seq consistent with queue, restores missing seq file on ack, and does not reclaim live writer lock', async () => {
+    const {
+      queuePendingSync,
+      acknowledgePendingSync,
+      readPendingSync,
+      readPendingSyncState,
+      getPendingSyncPath,
+      getPendingSeqPath
+    } = require('../../scripts/lib/sync-queue');
+    const sessionId = 'test-seq-persist-' + Date.now();
+    const syncPath = getPendingSyncPath(sessionId);
+    const seqPath = getPendingSeqPath(sessionId);
+    const lockPath = `${syncPath}.lock`;
+
+    try {
+      const first = queuePendingSync(sessionId, ['Action 1'], ['/repo/a.json']);
+      assert.strictEqual(first.seq, 1);
+
+      // Concurrent seqPath bump must not inflate snapshot seq for older syncPath contents
+      fs.writeFileSync(seqPath, '2', 'utf8');
+      const snap = readPendingSyncState(sessionId);
+      assert.strictEqual(snap.seq, 1, 'Snapshot seq must match queue file contents');
+      assert.deepStrictEqual(snap.actions, ['Action 1']);
+
+      // Deleting seqPath while syncPath exists must still preserve seq on acknowledgement
+      fs.unlinkSync(seqPath);
+      const cleared = acknowledgePendingSync(sessionId, null, 1);
+      assert.strictEqual(cleared.cleared, 1);
+      assert.ok(!fs.existsSync(syncPath), 'Queue file should be removed when empty');
+      assert.strictEqual(fs.readFileSync(seqPath, 'utf8').trim(), '1', 'Seq file should be restored before unlinking queue');
+
+      const second = queuePendingSync(sessionId, ['Action 2'], ['/repo/b.json']);
+      assert.strictEqual(second.seq, 2);
+      const staleAck = acknowledgePendingSync(sessionId, null, 1);
+      assert.strictEqual(staleAck.cleared, 0);
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2']);
+
+      // Dead PID lock is recovered immediately
+      const deadProc = require('child_process').spawnSync('node', ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
+      const deadPid = Number(deadProc.stdout.trim());
+      fs.writeFileSync(lockPath, `${deadPid}:0:abandoned`, 'utf8');
+      const third = queuePendingSync(sessionId, ['Action 3'], ['/repo/c.json']);
+      assert.strictEqual(third.seq, 3);
+      assert.deepStrictEqual(readPendingSync(sessionId), ['Action 2', 'Action 3']);
+
+      // Reused PID lock (live PID whose OS start identity differs from lock token) IS reclaimed once past STALE_LOCK_MS
+      const stalePast = Date.now() - 2000;
+      const fakeStartId = process.platform === 'linux' ? 'ticks-1' : 'osms-1000';
+      fs.writeFileSync(lockPath, `${process.pid}:${fakeStartId}:reused`, 'utf8');
+      fs.utimesSync(lockPath, new Date(stalePast), new Date(stalePast));
+      const reused = queuePendingSync(sessionId, ['Action ReusedPID'], ['/repo/reused.json']);
+      assert.strictEqual(reused.seq, 4);
+      assert.ok(readPendingSync(sessionId).includes('Action ReusedPID'), 'Abandoned lock with reused PID must be reclaimed');
+
+      // Live PID lock held > 1.7s (> STALE_LOCK_MS) must NOT be reclaimed even if wall clock shifts
+      const waitForChild = child => new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', code => resolve(code));
+      });
+      const syncQueueModule = path.join(__dirname, '..', '..', 'scripts', 'lib', 'sync-queue.js');
+      const childScript = `
+        const fs = require('fs');
+        const sq = require(${JSON.stringify(syncQueueModule)});
+        const lockPath = ${JSON.stringify(lockPath)};
+        // Simulate a +60s wall-clock jump before taking the lock
+        Date.now = () => 9999999999999;
+        const startId = sq.getSelfStartIdentity() || 'unknown';
+        const tok = process.pid + ':' + startId + ':live';
+        fs.writeFileSync(lockPath, tok, { flag: 'wx' });
+        setTimeout(() => {
+          fs.unlinkSync(lockPath);
+          sq.queuePendingSync(${JSON.stringify(sessionId)}, ['Action Live'], ['/repo/live.json']);
+        }, 1700);
+      `;
+      const liveChild = spawn('node', ['-e', childScript], { stdio: 'ignore' });
+      const liveDone = waitForChild(liveChild);
+      await new Promise(r => setTimeout(r, 150));
+
+      const secondChild = spawn(
+        'node',
+        ['-e', `require(${JSON.stringify(syncQueueModule)}).queuePendingSync(${JSON.stringify(sessionId)}, ['Action Concurrent'], ['/repo/conc.json']);`],
+        { stdio: 'pipe' }
+      );
+      const secondDone = waitForChild(secondChild);
+
+      const [liveCode, secondCode] = await Promise.all([liveDone, secondDone]);
+      assert.strictEqual(liveCode, 0);
+      assert.strictEqual(secondCode, 0);
+
+      const finalActions = readPendingSync(sessionId);
+      assert.ok(finalActions.includes('Action Live'), 'Live lock writer action must be retained');
+      assert.ok(finalActions.includes('Action Concurrent'), 'Waiting writer action must be retained');
+    } finally {
+      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+      if (fs.existsSync(syncPath)) fs.unlinkSync(syncPath);
+      if (fs.existsSync(seqPath)) fs.unlinkSync(seqPath);
+    }
+  })) passed++; else failed++;
+
   // hooks.json validation
   console.log('\nhooks.json Validation:');
 
@@ -253,7 +543,9 @@ async function runTests() {
 
     assert.ok(hooks.hooks.PreToolUse, 'Should have PreToolUse hooks');
     assert.ok(hooks.hooks.PostToolUse, 'Should have PostToolUse hooks');
+    assert.strictEqual(hooks.hooks.PostToolUse[0].matcher, 'Edit|Write', 'auto-sync-tracker should use Edit|Write regex matcher');
     assert.ok(hooks.hooks.SessionStart, 'Should have SessionStart hooks');
+    assert.ok(hooks.hooks.UserPromptSubmit, 'Should have UserPromptSubmit hooks');
     assert.ok(hooks.hooks.Stop, 'Should have Stop hooks');
     assert.ok(hooks.hooks.PreCompact, 'Should have PreCompact hooks');
   })) passed++; else failed++;
